@@ -8,8 +8,10 @@ and ranks clinical-grade lead guide RNAs.
 
 from dataclasses import dataclass
 from typing import List, Dict, Optional
+from geneweaver.baseline.cpu_aligner import matches_pam
 from geneweaver.biology.on_target import evaluate_on_target_efficiency, OnTargetScore
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
+from geneweaver.parser.bit_encoder import get_reverse_complement
 
 
 @dataclass
@@ -189,47 +191,64 @@ def search_genes_and_diseases(query: str) -> List[TargetGeneEntry]:
 def extract_and_design_sgrnas_for_gene(
     entry: TargetGeneEntry,
     target_pam: str = "NGG",
-    max_candidates: int = 5
+    max_candidates: int = 5,
+    pam_orientation: str = "3_PRIME",
+    guide_length: int = 20,
 ) -> List[DesignedGuideCandidate]:
     """
-    Scans the target gene's coding exon sequence for PAM motifs,
-    extracts candidate 20-nt guide RNAs, scores them via Doench '16 model,
+    Scans BOTH (+) and (-) strands of the target gene's coding exon sequence for PAM motifs,
+    extracts candidate guide RNAs, evaluates Doench '16 on-target efficiency,
     and returns top-ranked clinical candidates.
     """
-    seq = entry.target_exon_sequence.upper()
+    seq_fwd = entry.target_exon_sequence.upper()
+    seq_rev = get_reverse_complement(seq_fwd)
+    pam_u = target_pam.upper().strip()
+    p_len = len(pam_u)
+    w_len = guide_length + p_len
+    is_5prime = (pam_orientation.upper() == "5_PRIME")
+
     candidates: List[DesignedGuideCandidate] = []
 
-    # Scan Forward Strand (Search for NGG: any base followed by GG)
-    for i in range(len(seq) - 23):
-        pam = seq[i+20:i+23]
-        if pam[1:] == "GG":
-            guide_20 = seq[i:i+20]
-            if len(guide_20) == 20 and "N" not in guide_20:
-                eval_res = evaluate_on_target_efficiency(guide_20, pam)
-                gc = calculate_gc_content(guide_20)
-                tm = estimate_melting_temp(guide_20)
-                
-                # Check for Pol-III termination
-                poly_t = "TTTT" in guide_20
-                if not poly_t and 30.0 <= gc <= 75.0:
-                    rationale = f"Forward strand exon cut at nt {i+1}. Optimal GC balance ({gc}%) with {eval_res.tier.lower()} predicted cutting efficacy."
+    for strand_label, seq in [("+", seq_fwd), ("-", seq_rev)]:
+        for i in range(len(seq) - w_len + 1):
+            window = seq[i:i + w_len]
+            if is_5prime:
+                pam = window[:p_len]
+                guide_seq = window[p_len:]
+            else:
+                guide_seq = window[:guide_length]
+                pam = window[guide_length:]
+
+            if not matches_pam(pam, pam_u):
+                continue
+
+            if len(guide_seq) == guide_length and "N" not in guide_seq:
+                eval_res = evaluate_on_target_efficiency(guide_seq, pam)
+                gc = calculate_gc_content(guide_seq)
+                tm = estimate_melting_temp(guide_seq)
+
+                if "TTTT" not in guide_seq and 30.0 <= gc <= 75.0:
+                    pos_in_exon = (i + 1) if strand_label == "+" else max(1, len(seq_fwd) - (i + w_len) + 1)
+                    strand_desc = "Forward (+)" if strand_label == "+" else "Antisense (-)"
+                    rationale = (
+                        f"{strand_desc} strand exon cut at nt {pos_in_exon}. "
+                        f"GC balance ({gc}%) with {eval_res.tier.lower()} predicted cutting efficacy."
+                    )
                     candidates.append(DesignedGuideCandidate(
                         rank=0,
-                        guide_seq=guide_20,
+                        guide_seq=guide_seq,
                         pam=pam,
-                        strand="+",
-                        position_in_exon=i + 1,
+                        strand=strand_label,
+                        position_in_exon=pos_in_exon,
                         on_target_score=eval_res.score,
                         on_target_tier=eval_res.tier,
                         gc_pct=gc,
                         melting_temp=tm,
-                        clinical_rationale=rationale
+                        clinical_rationale=rationale,
                     ))
 
-    # Sort candidates by on-target efficiency score
     candidates.sort(key=lambda c: c.on_target_score, reverse=True)
 
-    # Filter out duplicates and assign ranks
     unique_candidates: List[DesignedGuideCandidate] = []
     seen = set()
     for c in candidates:

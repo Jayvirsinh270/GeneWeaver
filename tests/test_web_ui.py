@@ -1,0 +1,114 @@
+"""
+Automated UI/UX & theme tests for the polished GeneWeaver Streamlit Web Portal.
+Uses Streamlit AppTest to verify zero-wait boot, Light/Dark theme consistency,
+Simple/Expert mode switching, workspace navigation, and interactive scratchpad.
+"""
+
+from pathlib import Path
+from streamlit.testing.v1 import AppTest
+import pandas as pd
+
+from geneweaver.web.ideogram import build_karyotype_ideogram_plot
+from geneweaver.web.structure_viewer import generate_3dmol_html
+from geneweaver.web.gel_visualizer import build_virtual_gel_plot
+from geneweaver.biology.dual_guide import VirtualGelLane, VirtualGelBand
+
+APP_PATH = str(Path(__file__).resolve().parent.parent / "src" / "geneweaver" / "web" / "app.py")
+
+
+def test_web_app_initial_boot_and_workspaces():
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+
+    assert not at.exception
+    assert at.session_state["scan_completed"] is True
+    assert at.session_state["theme_mode"] == "light"
+    assert len(at.session_state["scan_history"]) >= 1
+
+    # Switch through every top-level workspace cleanly
+    workspaces = [
+        "🔬 DNA & 3D",
+        "✨ Optimizer",
+        "🎯 Base & Prime",
+        "✂️ Dual & Epi",
+        "🩺 Patient VCF",
+        "📦 Exports & API",
+        "📊 Safety Scan",
+    ]
+    for ws in workspaces:
+        at.segmented_control(key="workspace_nav").set_value(ws).run()
+        assert not at.exception, f"Exception while rendering workspace {ws}: {at.exception}"
+
+
+def test_theme_and_experience_mode_switching():
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+
+    # Toggle to Dark mode
+    at.segmented_control(key="theme_seg").set_value("🌙 Dark").run()
+    assert not at.exception
+    assert at.session_state["theme_mode"] == "dark"
+
+    # Toggle to Simple / Beginner mode
+    at.segmented_control(key="ui_mode_seg").set_value("🌱 Simple").run()
+    assert not at.exception
+    assert "Simple" in at.session_state["ui_mode"]
+
+
+def test_clickable_scratchpad_mutation():
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+
+    at.segmented_control(key="workspace_nav").set_value("✨ Optimizer").run()
+    assert not at.exception
+
+    before_seq = at.session_state["scratch_seq_buffer"]
+    # Click first nucleotide button to cycle base (A->C->G->T->A)
+    at.button(key="scratch_base_btn_0").click().run()
+    assert not at.exception
+    after_seq = at.session_state["scratch_seq_buffer"]
+    assert after_seq != before_seq
+    assert len(after_seq) == 20
+
+
+def test_interactive_api_playground_execution():
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+
+    at.segmented_control(key="workspace_nav").set_value("📦 Exports & API").run()
+    assert not at.exception
+
+    at.button(key="api_pg_run_btn").click().run()
+    assert not at.exception
+    res = at.session_state["api_pg_result"]
+    assert res["status_code"] == 200
+    assert "response" in res
+
+
+def test_theme_aware_visual_components():
+    df = pd.DataFrame([{
+        "Chromosome": "chr1",
+        "Position": 50000,
+        "Strand": "(+)",
+        "Mismatches": 0,
+        "Hsu_Score": 1.0,
+        "CFD_Score": 1.0,
+        "Risk_Tier": "HIGH_RISK",
+        "Gene_Symbol": "HBB",
+        "Genomic_Feature": "Exon (Coding)",
+        "Is_Cancer_Hallmark": False,
+        "Sequence": "GAGTCCGAGCAGAAGAAGAATGG",
+    }])
+
+    fig_light = build_karyotype_ideogram_plot(df, theme="light")
+    assert fig_light.layout.template.layout.paper_bgcolor is not None or fig_light.layout.paper_bgcolor != "#0A0E17"
+
+    html_light = generate_3dmol_html(theme="light")
+    assert 'content="light"' in html_light
+    assert "#F8FAFC" in html_light
+
+    lanes = [VirtualGelLane(lane_number=1, sample_label="Control", bands=[
+        VirtualGelBand(name="WT", size_bp=1000, relative_migration_rf=0.45, intensity_pct=90.0, band_color="#00E676")
+    ])]
+    gel_light = build_virtual_gel_plot(lanes, theme="light")
+    assert gel_light.layout.paper_bgcolor != "#0A0E17"

@@ -22,5 +22,5 @@ echo [*] Launching GeneWeaver Web Dashboard at http://localhost:8501 ...
 echo [*] Press Ctrl+C in this console window to gracefully terminate the server.
 echo.
 
-python -m streamlit run src\geneweaver\web\app.py --server.headless=false --theme.base="dark"
+python -m streamlit run src\geneweaver\web\app.py --server.headless=false --theme.base="light"
 pause

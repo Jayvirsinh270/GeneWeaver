@@ -2,11 +2,11 @@
 Numba CUDA Kernel Engine.
 Implements GPU-accelerated CRISPR sequence alignment kernels running directly on NVIDIA hardware.
 Bypasses Python GIL and offloads millions of base comparisons across thousands of CUDA cores.
-Includes vectorized fallback when running on non-GPU hosts or CI/CD test runners.
+Includes vectorized bidirectional SIMD fallback when running on non-GPU hosts or CI/CD runners.
 """
 
 import numpy as np
-from typing import Tuple, List, Optional
+from typing import List
 from geneweaver.biology.hsu_zhang import calculate_hsu_zhang_score, classify_risk_tier
 from geneweaver.baseline.cpu_aligner import OffTargetHit
 
@@ -38,12 +38,10 @@ if CUDA_AVAILABLE:
         tid = cuda.grid(1)
         window_size = 23
 
-        # Boundary check
         if tid > (genome_len - window_size):
             return
 
         # 1. Early PAM Check: Canonical SpCas9 requires 'GG' at positions 21 and 22
-        # ASCII 71 == 'G'
         if genome_arr[tid + 21] != 71 or genome_arr[tid + 22] != 71:
             return
 
@@ -69,11 +67,12 @@ def launch_global_alignment_kernel(
     threads_per_block: int = 256,
     max_candidates: int = 500_000,
     chrom_name: str = "chr1",
-    global_offset: int = 0
+    global_offset: int = 0,
+    scan_reverse_strand: bool = True,
 ) -> List[OffTargetHit]:
     """
     Host driver for launching the Numba CUDA global memory alignment kernel.
-    Handles Host-to-Device (HtoD) and Device-to-Host (DtoH) transfers.
+    Supports bidirectional (+) and (-) scanning via vectorized fallback or GPU passes.
     """
     seq_len = len(genome_bytes)
     if seq_len < 23:
@@ -81,65 +80,83 @@ def launch_global_alignment_kernel(
 
     if CUDA_AVAILABLE:
         from numba import cuda
+        from geneweaver.cuda.vectorized import _COMPLEMENT_BYTE
+        from geneweaver.parser.bit_encoder import get_reverse_complement
 
-        # Calculate grid dimensions
         blocks_per_grid = (seq_len + threads_per_block - 1) // threads_per_block
-
-        # Allocate device memory
         d_genome = cuda.to_device(genome_bytes)
         d_guide = cuda.to_device(target_guide_bytes)
-
         d_out_coords = cuda.device_array(max_candidates, dtype=np.int64)
         d_out_mismatches = cuda.device_array(max_candidates, dtype=np.int32)
         d_out_count = cuda.to_device(np.zeros(1, dtype=np.int32))
 
-        # Launch kernel on GPU
         crispr_align_global_kernel[blocks_per_grid, threads_per_block](
-            d_genome,
-            seq_len,
-            d_guide,
-            max_mismatches,
-            d_out_coords,
-            d_out_mismatches,
-            d_out_count
+            d_genome, seq_len, d_guide, max_mismatches,
+            d_out_coords, d_out_mismatches, d_out_count,
         )
 
-        # Asynchronously copy results back to host
         h_count = d_out_count.copy_to_host()[0]
         actual_hits = min(h_count, max_candidates)
+        hits: List[OffTargetHit] = []
+        guide_str = target_guide_bytes.tobytes().decode("ascii")
 
-        if actual_hits == 0:
-            return []
+        if actual_hits > 0:
+            h_coords = d_out_coords[:actual_hits].copy_to_host()
+            h_mismatches = d_out_mismatches[:actual_hits].copy_to_host()
+            for i in range(actual_hits):
+                local_pos = int(h_coords[i])
+                m = int(h_mismatches[i])
+                window_str = genome_bytes[local_pos:local_pos + 23].tobytes().decode("ascii")
+                hsu = calculate_hsu_zhang_score(guide_str, window_str[:20])
+                hits.append(OffTargetHit(
+                    chrom_name=chrom_name,
+                    global_pos=global_offset + local_pos,
+                    strand="(+)",
+                    mismatches=m,
+                    sequence=window_str,
+                    hsu_score=hsu,
+                    risk_tier=classify_risk_tier(hsu),
+                ))
 
-        h_coords = d_out_coords[:actual_hits].copy_to_host()
-        h_mismatches = d_out_mismatches[:actual_hits].copy_to_host()
+        if scan_reverse_strand:
+            rc_genome = _COMPLEMENT_BYTE[genome_bytes[::-1]]
+            d_rc_genome = cuda.to_device(rc_genome)
+            d_rc_count = cuda.to_device(np.zeros(1, dtype=np.int32))
+            crispr_align_global_kernel[blocks_per_grid, threads_per_block](
+                d_rc_genome, seq_len, d_guide, max_mismatches,
+                d_out_coords, d_out_mismatches, d_rc_count,
+            )
+            rc_hits_count = min(d_rc_count.copy_to_host()[0], max_candidates)
+            if rc_hits_count > 0:
+                rc_coords = d_out_coords[:rc_hits_count].copy_to_host()
+                rc_mismatches = d_out_mismatches[:rc_hits_count].copy_to_host()
+                for i in range(rc_hits_count):
+                    rc_pos = int(rc_coords[i])
+                    fwd_pos = seq_len - (rc_pos + 23)
+                    m = int(rc_mismatches[i])
+                    window_str = rc_genome[rc_pos:rc_pos + 23].tobytes().decode("ascii")
+                    hsu = calculate_hsu_zhang_score(guide_str, window_str[:20])
+                    hits.append(OffTargetHit(
+                        chrom_name=chrom_name,
+                        global_pos=global_offset + fwd_pos,
+                        strand="(-)",
+                        mismatches=m,
+                        sequence=window_str,
+                        hsu_score=hsu,
+                        risk_tier=classify_risk_tier(hsu),
+                    ))
 
-        # Build OffTargetHit records
-        hits = []
-        guide_str = target_guide_bytes.tobytes().decode('ascii')
-        for i in range(actual_hits):
-            local_pos = int(h_coords[i])
-            m = int(h_mismatches[i])
-            window_str = genome_bytes[local_pos:local_pos + 23].tobytes().decode('ascii')
-            hsu = calculate_hsu_zhang_score(guide_str, window_str[:20])
-            risk = classify_risk_tier(hsu)
-
-            hits.append(OffTargetHit(
-                chrom_name=chrom_name,
-                global_pos=global_offset + local_pos,
-                strand="(+)",
-                mismatches=m,
-                sequence=window_str,
-                hsu_score=hsu,
-                risk_tier=risk
-            ))
+        hits.sort(key=lambda h: (h.global_pos, h.strand))
         return hits
-    else:
-        # Vectorized CPU Fallback when CUDA device is offline
-        return _fallback_cpu_scan(
-            genome_bytes, target_guide_bytes, max_mismatches,
-            chrom_name, global_offset
-        )
+
+    return _fallback_cpu_scan(
+        genome_bytes,
+        target_guide_bytes,
+        max_mismatches,
+        chrom_name,
+        global_offset,
+        scan_reverse_strand=scan_reverse_strand,
+    )
 
 
 def _fallback_cpu_scan(
@@ -147,28 +164,22 @@ def _fallback_cpu_scan(
     target_guide_bytes: np.ndarray,
     max_mismatches: int,
     chrom_name: str,
-    global_offset: int
+    global_offset: int,
+    scan_reverse_strand: bool = True,
 ) -> List[OffTargetHit]:
-    """Vectorized CPU fallback ensuring tests and CI/CD can run on any machine."""
-    seq_len = len(genome_bytes)
-    hits = []
-    guide_str = target_guide_bytes.tobytes().decode('ascii')
+    """Vectorized SIMD CPU fallback ensuring tests and CI/CD run fast on any machine."""
+    from geneweaver.cuda.vectorized import vectorized_align_bytes
 
-    for i in range(seq_len - 22):
-        # PAM GG check
-        if genome_bytes[i + 21] == 71 and genome_bytes[i + 22] == 71:
-            # Count mismatches
-            m = np.count_nonzero(genome_bytes[i:i + 20] != target_guide_bytes)
-            if m <= max_mismatches:
-                window_str = genome_bytes[i:i + 23].tobytes().decode('ascii')
-                hsu = calculate_hsu_zhang_score(guide_str, window_str[:20])
-                hits.append(OffTargetHit(
-                    chrom_name=chrom_name,
-                    global_pos=global_offset + i,
-                    strand="(+)",
-                    mismatches=m,
-                    sequence=window_str,
-                    hsu_score=hsu,
-                    risk_tier=classify_risk_tier(hsu)
-                ))
-    return hits
+    guide_str = target_guide_bytes.tobytes().decode("ascii")
+    return vectorized_align_bytes(
+        genome_bytes=genome_bytes,
+        target_guide=guide_str,
+        pam_motif="NGG",
+        max_mismatches=max_mismatches,
+        pam_orientation="3_PRIME",
+        scan_reverse_strand=scan_reverse_strand,
+        include_bulges=False,
+        nuclease_id="sp_cas9",
+        chrom_name=chrom_name,
+        global_offset=global_offset,
+    )

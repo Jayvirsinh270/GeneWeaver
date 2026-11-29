@@ -1,0 +1,419 @@
+"""
+Workspace 1: Safety Overview, Whole-Genome Hotspots, Ideogram, Delivery & Candidate Table.
+"""
+
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from geneweaver.web.ideogram import build_karyotype_ideogram_plot
+from geneweaver.web.styles import get_plotly_theme, render_banner
+
+
+def render_safety_scan_workspace(
+    is_simple: bool,
+    is_light: bool,
+    max_mismatches: int,
+    gc_pct: float,
+    tm_est: float,
+    on_target_preview,
+    raw_guide: str,
+    curr_nuc,
+) -> None:
+    """Renders Workspace 1: Genome Safety Overview and Filterable Candidate Table."""
+    theme_mode = "light" if is_light else "dark"
+    pt = get_plotly_theme(is_light)
+
+    sub_overview, sub_table = st.tabs([
+        "🌟 Safety Summary, Ideogram & Delivery" if is_simple else "📊 Overview, Hotspots, Ideogram & Delivery",
+        "📋 List of Cut Sites" if is_simple else "📋 Filterable Candidate Table",
+    ])
+
+    with sub_overview:
+        if st.session_state.scan_completed and st.session_state.df_hits is not None:
+            df = st.session_state.df_hits
+            m = st.session_state.metrics
+
+            if len(df) == 0:
+                render_banner(
+                    "success",
+                    "🎉 Zero Off-Target Mutations Detected!",
+                    (
+                        f"Scanned <strong>{m['total_bp']:,} bp</strong> of genomic sequence. "
+                        f"No off-target binding sites were detected with &le; {max_mismatches} mismatches and canonical PAM. "
+                        f"Clinical Specificity Rating: <strong>100%</strong> | On-Target Efficiency: <strong>{m['on_target_score']}%</strong>."
+                    ),
+                )
+            else:
+                if is_simple:
+                    high_count = sum(1 for _, r in df.iterrows() if r["Risk_Tier"] == "HIGH_RISK")
+                    cancer_hits = sum(1 for _, r in df.iterrows() if r.get("Is_Cancer_Hallmark", False))
+
+                    if high_count > 0:
+                        alert_extra = (
+                            f" Additionally, <strong>{cancer_hits} accidental cut site(s)</strong> are located in critical human genes."
+                            if cancer_hits > 0
+                            else ""
+                        )
+                        render_banner(
+                            "danger",
+                            f"🚨 Safety Alert: {high_count} High-Danger Site(s) Detected",
+                            (
+                                f"The molecular scissors might accidentally cut unintended DNA locations because they closely "
+                                f"resemble your target address.{alert_extra} "
+                                f"<strong>Review the high-danger sites below before proceeding with wet-lab experiments.</strong>"
+                            ),
+                        )
+                    else:
+                        render_banner(
+                            "success",
+                            "✅ Target DNA is Highly Specific",
+                            (
+                                "No dangerous accidental cut sites were found in this genome region. "
+                                "The scissors will cleanly edit the intended gene with minimal risk of unintended damage!"
+                            ),
+                        )
+
+                    col_s1, col_s2 = st.columns([1, 1])
+                    with col_s1:
+                        st.subheader("📊 Risk Breakdown (Simple)")
+                        tier_map = {
+                            "HIGH_RISK": "🚨 High Danger (Likely to cut)",
+                            "MODERATE_RISK": "🟡 Warning (Might cut)",
+                            "LOW_RISK": "🟢 Safe (Unlikely to cut)",
+                            "BENIGN": "🟢 Safe (Too many typos to cut)",
+                        }
+                        df_simple = df.copy()
+                        df_simple["Category"] = df_simple["Risk_Tier"].map(tier_map).fillna("Other")
+                        cat_counts = df_simple["Category"].value_counts().reset_index()
+                        cat_counts.columns = ["Risk Category", "Number of Sites"]
+
+                        fig_simple_pie = px.pie(
+                            cat_counts,
+                            values="Number of Sites",
+                            names="Risk Category",
+                            hole=0.55,
+                            color="Risk Category",
+                            color_discrete_map={
+                                "🚨 High Danger (Likely to cut)": "#E11D48",
+                                "🟡 Warning (Might cut)": "#D97706",
+                                "🟢 Safe (Unlikely to cut)": "#4F46E5",
+                                "🟢 Safe (Too many typos to cut)": "#059669",
+                            },
+                            template=pt["template"],
+                            height=350,
+                        )
+                        fig_simple_pie.update_layout(
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                        )
+                        st.plotly_chart(fig_simple_pie, width="stretch")
+
+                    with col_s2:
+                        st.subheader("🎯 Target Cutting Power")
+                        st.markdown(
+                            f"""
+                            * **Cutting Efficiency:** **{m['on_target_score']}% ({m['on_target_tier']})**
+                            * **Verdict:** {m['on_target_summary']}
+                            * **GC Chemical Balance:** {gc_pct}% (Ideal is 40–60%)
+                            * **Binding Temperature:** {tm_est}°C
+                            """
+                        )
+                        for b in m.get("on_target_bonuses", []):
+                            st.caption(f"✅ {b}")
+                        for p in m.get("on_target_penalties", []):
+                            st.caption(f"⚠️ {p}")
+                        st.caption(
+                            f"💉 **Delivery:** Formulated for **{m.get('cell_type', 'Target Cells')}** "
+                            f"via **{m.get('delivery_modality', 'LNP')}** · Patient Success: "
+                            f"**{m.get('fda_feasibility', 80.0)}/100**"
+                        )
+
+                    st.subheader("🚨 Priority Sites to Review")
+                    danger_sites = df[df["Risk_Tier"] == "HIGH_RISK"]
+                    if len(danger_sites) > 0:
+                        for _, r in danger_sites.iterrows():
+                            cut_pct = int(r["Hsu_Score"] * 100)
+                            is_ontarget = r["Mismatches"] == 0
+                            badge = "🎯 Intended Target Gene" if is_ontarget else "🚨 Dangerous Accidental Cut Site"
+                            gene_txt = f" | Gene: **{r['Gene_Symbol']}** ({r['Genomic_Feature']})"
+                            cancer_warn = " ⚠️ **[CRITICAL GENE AT RISK]**" if r.get("Is_Cancer_Hallmark", False) else ""
+                            st.warning(
+                                f"**{r['Chromosome']}, Position {r['Position']:,}** — **{badge}**{cancer_warn}\n\n"
+                                f"* **Chance of Cutting:** **{cut_pct}%**\n"
+                                f"* **Spelling Mistakes (Typos):** **{r['Mismatches']} letter difference(s)**{gene_txt}\n"
+                                f"* **DNA Code:** `{r['Sequence']}`"
+                            )
+                else:
+                    chart_col1, chart_col2 = st.columns([2, 1])
+
+                    with chart_col1:
+                        st.subheader("Genome-Wide Cleavage Probability (Manhattan Plot)")
+                        fig_manhattan = px.scatter(
+                            df,
+                            x="Position",
+                            y="Hsu_Score",
+                            color="Risk_Tier",
+                            color_discrete_map={
+                                "HIGH_RISK": "#E11D48",
+                                "MODERATE_RISK": "#D97706",
+                                "LOW_RISK": "#4F46E5",
+                                "BENIGN": "#64748B",
+                            },
+                            hover_data=[
+                                "Chromosome", "Position", "Strand", "Bulge_Type", "Gene_Symbol",
+                                "Genomic_Feature", "Mismatches", "Hsu_Score", "CFD_Score",
+                            ],
+                            labels={
+                                "Hsu_Score": "Hsu-Zhang Cleavage Probability",
+                                "Position": "Genomic Coordinate (bp)",
+                            },
+                            template=pt["template"],
+                            height=380,
+                        )
+                        fig_manhattan.update_traces(marker=dict(size=10, line=dict(width=1, color="#FFFFFF")))
+                        fig_manhattan.update_layout(
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                            xaxis=dict(gridcolor=pt["grid_color"]),
+                            yaxis=dict(gridcolor=pt["grid_color"]),
+                        )
+                        st.plotly_chart(fig_manhattan, width="stretch")
+
+                    with chart_col2:
+                        st.subheader("Genomic Feature Distribution")
+                        feat_counts = df["Genomic_Feature"].value_counts().reset_index()
+                        feat_counts.columns = ["Genomic_Feature", "Count"]
+                        fig_feat = px.pie(
+                            feat_counts,
+                            values="Count",
+                            names="Genomic_Feature",
+                            hole=0.55,
+                            color_discrete_sequence=["#E11D48", "#D97706", "#4F46E5", "#059669"],
+                            template=pt["template"],
+                            height=380,
+                        )
+                        fig_feat.update_layout(
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                        )
+                        st.plotly_chart(fig_feat, width="stretch")
+
+                    st.subheader("🎯 Guide On-Target Efficacy (Doench et al. Rule Set 2 Model)")
+                    ot1, ot2, ot3 = st.columns([1, 1, 2])
+                    with ot1:
+                        st.metric("On-Target Score", f"{m['on_target_score']}/100", delta=m["on_target_tier"])
+                    with ot2:
+                        st.metric(
+                            "Exonic Coding Disruptions",
+                            f"{m['exonic_hits_count']}",
+                            delta="High Consequence",
+                            delta_color="inverse" if m["exonic_hits_count"] > 0 else "normal",
+                        )
+                    with ot3:
+                        st.markdown(f"**Bioinformatic Summary:** {m['on_target_summary']}")
+                        if m.get("on_target_bonuses"):
+                            st.caption("✅ " + " | ".join(m["on_target_bonuses"]))
+                        if m.get("on_target_penalties"):
+                            st.caption("⚠️ " + " | ".join(m["on_target_penalties"]))
+
+                    st.subheader("🚨 Priority Action: Highest Cleavage Risk Sites")
+                    high_risks = df[df["Hsu_Score"] >= 0.10].sort_values(by="Hsu_Score", ascending=False).head(4)
+                    if len(high_risks) > 0:
+                        for _, r in high_risks.iterrows():
+                            risk_badge = "🔴 High Risk" if r["Hsu_Score"] >= 0.50 else "🟡 Moderate Risk"
+                            cancer_flag = (
+                                " | 🛡️ **[TUMOR SUPPRESSOR/ONCOGENE ALERT]**"
+                                if r.get("Is_Cancer_Hallmark", False)
+                                else ""
+                            )
+                            bulge_lbl = r.get("Bulge_Type", "NONE")
+                            bulge_flag = f" | 🧬 **[{bulge_lbl}]**" if bulge_lbl != "NONE" else ""
+                            st.warning(
+                                f"**{r['Chromosome']}:{r['Position']:,} ({r['Strand']})** — "
+                                f"{risk_badge} (Hsu: **{r['Hsu_Score']}** | CFD: **{r['CFD_Score']}**) | "
+                                f"Gene: **{r['Gene_Symbol']}** ({r['Genomic_Feature']}){cancer_flag}{bulge_flag} | "
+                                f"Locus: `{r['Sequence']}`"
+                            )
+                    else:
+                        st.info("No high-risk off-target sites detected above score threshold 0.10.")
+
+                    st.subheader("🧬 Whole-Genome Cytogenetic Ideogram (Hotspot Map)")
+                    st.caption("Macroscopic chromosomal visualization mapping p-arm, centromere, and q-arm off-target hot zones:")
+                    fig_ideogram = build_karyotype_ideogram_plot(df, theme=theme_mode)
+                    st.plotly_chart(fig_ideogram, width="stretch")
+
+                    st.subheader("💉 Preclinical In-Vivo Delivery & Patient Tissue Feasibility")
+                    st.caption(
+                        f"Simulating delivery kinetics in **{m.get('cell_type', 'Target Tissue')}** "
+                        f"via **{m.get('delivery_modality', 'LNP')}**:"
+                    )
+                    d1, d2, d3, d4 = st.columns(4)
+                    with d1:
+                        st.metric("Transduction Uptake", f"{m.get('transduction_eff', 88.0)}%", delta="Target Tissue")
+                    with d2:
+                        st.metric("Chromatin Access", f"{m.get('chromatin_access', 85.0)}%", delta="Euchromatin")
+                    with d3:
+                        st.metric("In-Vivo Cutting Rate", f"{m.get('effective_in_vivo_cutting', 70.0)}%", delta="Net Tissue Potency")
+                    with d4:
+                        feas_score = m.get("fda_feasibility", 80.0)
+                        feas_color = "normal" if feas_score >= 75 else ("off" if feas_score >= 50 else "inverse")
+                        st.metric(
+                            "🏛️ FDA IND Feasibility",
+                            f"{feas_score}/100",
+                            delta=m.get("feasibility_tier", "HIGH_FEASIBILITY"),
+                            delta_color=feas_color,
+                        )
+
+                    st.markdown(f"**Regulatory Guidance:** {m.get('deliv_recommendation', 'Preclinical profile satisfactory.')}")
+                    if m.get("deliv_advantages"):
+                        st.caption("✅ " + " | ".join(m["deliv_advantages"][:2]))
+                    if m.get("deliv_warnings"):
+                        st.caption("⚠️ " + " | ".join(m["deliv_warnings"][:2]))
+
+                    st.subheader(f"🧬 Endonuclease Architecture: {m.get('nuclease_name', 'SpCas9')}")
+                    st.caption(f"Biophysical constraints & packaging parameters for **{m.get('nuclease_organism', 'CRISPR Nuclease')}**:")
+                    np1, np2, np3, np4 = st.columns(4)
+                    with np1:
+                        st.metric("Cut Geometry", m.get("nuclease_cut", "BLUNT"), delta="Cleavage Type")
+                    with np2:
+                        st.metric("PAM Recognition", f"{m.get('pam_used', 'NGG')}", delta=f"{m.get('nuclease_pam_orient', '3_PRIME')} Orientation")
+                    with np3:
+                        aav_fit = m.get("nuclease_aav", False)
+                        st.metric(
+                            "AAV Packaging",
+                            "✅ Single AAV" if aav_fit else "⚠️ Dual-AAV / LNP",
+                            delta="<4.7 kb Capsid" if aav_fit else ">4.7 kb Requires LNP",
+                            delta_color="normal" if aav_fit else "inverse",
+                        )
+                    with np4:
+                        s_r = m.get("nuclease_seed_range", (11, 20))
+                        st.metric("Seed Core", f"nt {s_r[0]}–{s_r[1]}", delta="Mismatch Critical")
+
+                    st.markdown(f"**Cleavage Mechanism:** {m.get('nuclease_cleavage_desc', 'Double-stranded DNA break.')}")
+                    if m.get("nuclease_advantages"):
+                        st.caption("✅ " + " | ".join(m["nuclease_advantages"][:2]))
+                    if m.get("nuclease_warnings"):
+                        st.caption("⚠️ " + " | ".join(m["nuclease_warnings"][:2]))
+        else:
+            st.markdown(
+                f"""
+                <div class="glass-card" style="padding: 32px; text-align: center;">
+                    <h2 style="margin-bottom: 8px;">⚡ Ready to Execute Whole-Genome Alignment Scan</h2>
+                    <p style="max-width: 640px; margin: 0 auto 20px auto; line-height: 1.6;">
+                        Targeted to <strong>{st.session_state.selected_disease_name}</strong> with lead spacer
+                        <code>{raw_guide}</code> ({curr_nuc.name}).
+                    </p>
+                    <div class="feature-mini-grid">
+                        <div class="feature-mini-card">
+                            <div class="feature-mini-title">🚀 Fast Alignment</div>
+                            <div class="feature-mini-desc">2-bit binary genomic compression with streaming kernels.</div>
+                        </div>
+                        <div class="feature-mini-card">
+                            <div class="feature-mini-title">🎛️ Epigenetic Tuning</div>
+                            <div class="feature-mini-desc">CRISPRa / CRISPRi gene control without DNA breaks.</div>
+                        </div>
+                        <div class="feature-mini-card">
+                            <div class="feature-mini-title">✂️ Dual-Guide Excision</div>
+                            <div class="feature-mini-desc">Exon skipping &amp; virtual agarose gel electrophoresis.</div>
+                        </div>
+                        <div class="feature-mini-card">
+                            <div class="feature-mini-title">🩺 Patient Variant Audit</div>
+                            <div class="feature-mini-desc">Detect PAM destruction and de-novo off-targets in VCFs.</div>
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            _, col_c2, _ = st.columns([1, 2, 1])
+            with col_c2:
+                if st.button("🚀 Execute Whole-Genome Alignment Scan Now", type="primary", width="stretch", key="main_run_btn"):
+                    st.session_state.trigger_scan = True
+                    st.rerun()
+
+    with sub_table:
+        if st.session_state.scan_completed and st.session_state.df_hits is not None:
+            df = st.session_state.df_hits
+            if len(df) == 0:
+                st.success("🎉 **Zero Off-Target Mutations Detected!** No candidates matching tolerance thresholds.")
+            else:
+                st.subheader("📋 Detected DNA Cut Sites" if is_simple else "Filter and Search Discovered Candidates")
+
+                fcol1, fcol2, fcol3, fcol4 = st.columns(4)
+                with fcol1:
+                    tier_filter = st.multiselect(
+                        "Filter by Safety Risk" if is_simple else "Filter by Risk Tier",
+                        options=["HIGH_RISK", "MODERATE_RISK", "LOW_RISK", "BENIGN"],
+                        default=["HIGH_RISK", "MODERATE_RISK", "LOW_RISK", "BENIGN"],
+                    )
+                with fcol2:
+                    feat_options = list(df["Genomic_Feature"].unique()) if "Genomic_Feature" in df.columns else []
+                    feat_filter = st.multiselect(
+                        "Genomic Feature",
+                        options=feat_options,
+                        default=feat_options,
+                    )
+                with fcol3:
+                    max_m_filter = st.slider(
+                        "Max Spelling Mistakes" if is_simple else "Filter Max Mismatches",
+                        0, max_mismatches, max_mismatches,
+                    )
+                with fcol4:
+                    search_query = st.text_input("Search Coordinates / Genes", "")
+
+                filtered_df = (
+                    df[df["Risk_Tier"].isin(tier_filter) & (df["Mismatches"] <= max_m_filter)]
+                    if "Risk_Tier" in df.columns
+                    else df
+                )
+                if feat_filter and "Genomic_Feature" in filtered_df.columns:
+                    filtered_df = filtered_df[filtered_df["Genomic_Feature"].isin(feat_filter)]
+                if search_query and len(filtered_df) > 0:
+                    filtered_df = filtered_df[
+                        filtered_df["Chromosome"].str.contains(search_query, case=False)
+                        | filtered_df["Sequence"].str.contains(search_query, case=False)
+                        | filtered_df["Gene_Symbol"].str.contains(search_query, case=False)
+                        | filtered_df["Position"].astype(str).str.contains(search_query)
+                    ]
+
+                plus_n = sum(1 for _, r in filtered_df.iterrows() if r.get("Strand") == "(+)")
+                minus_n = sum(1 for _, r in filtered_df.iterrows() if r.get("Strand") == "(-)")
+                bulge_n = sum(1 for _, r in filtered_df.iterrows() if r.get("Bulge_Type", "NONE") != "NONE")
+                st.caption(
+                    f"Showing **{len(filtered_df):,}** of **{len(df):,}** candidate sites · "
+                    f"Sense `(+)` **{plus_n}** · Antisense `(-)` **{minus_n}** · Bulges **{bulge_n}**"
+                )
+
+                if is_simple:
+                    display_df = pd.DataFrame({
+                        "Location": filtered_df["Chromosome"] + " : " + filtered_df["Position"].astype(str) + " " + filtered_df["Strand"],
+                        "Gene / Feature": filtered_df["Gene_Symbol"] + " (" + filtered_df["Genomic_Feature"] + ")",
+                        "Safety Status": filtered_df["Risk_Tier"].map({
+                            "HIGH_RISK": "🔴 High Danger",
+                            "MODERATE_RISK": "🟡 Possible Cut",
+                            "LOW_RISK": "🟢 Safe (Unlikely)",
+                            "BENIGN": "🟢 Safe (No Cut)",
+                        }),
+                        "Spelling Mistakes": filtered_df.apply(
+                            lambda row: (
+                                f"{row['Mismatches']} typo{'s' if row['Mismatches'] != 1 else ''}"
+                                + (f" ({row['Bulge_Type']})" if row.get("Bulge_Type", "NONE") != "NONE" else "")
+                            ) if row["Mismatches"] > 0 else "0 (Exact Target)",
+                            axis=1,
+                        ),
+                        "Cut Probability": (filtered_df["Hsu_Score"] * 100).round(1).astype(str) + "%",
+                        "DNA Sequence": filtered_df["Sequence"],
+                    })
+                    st.dataframe(display_df, width="stretch", hide_index=True)
+                else:
+                    st.dataframe(
+                        filtered_df.sort_values(by="Hsu_Score", ascending=False),
+                        width="stretch",
+                        hide_index=True,
+                    )
+        else:
+            st.info("Run a scan to view tabular candidate data.")

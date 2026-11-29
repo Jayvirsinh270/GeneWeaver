@@ -13,7 +13,8 @@ from pydantic import BaseModel, Field
 
 from geneweaver.parser.validator import validate_and_clean_guide, validate_and_clean_pam
 from geneweaver.exceptions import InvalidGuideError, InvalidPamError
-from geneweaver.baseline.cpu_aligner import CpuAligner
+from geneweaver.baseline.cpu_aligner import _find_best_1nt_bulge
+from geneweaver.cuda.router import EngineRouter
 from geneweaver.biology.hsu_zhang import calculate_hsu_zhang_score, classify_risk_tier
 from geneweaver.biology.cfd import calculate_cfd_score
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
@@ -92,8 +93,10 @@ class AlignRequest(BaseModel):
     target_dna_sequence: str = Field(..., description="Target genomic DNA sequence string to scan", examples=["GAGTCCGAGCAGAAGAAGAATGG"])
     chromosome_name: str = Field("chr1", description="Chromosome identifier", examples=["chr1"])
     max_mismatches: int = Field(4, ge=0, le=6, description="Max tolerated Hamming distance")
-    nuclease_id: str = Field("sp_cas9", description="Endonuclease system: sp_cas9, cas12a_cpf1, sa_cas9, cas_mini")
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system: sp_cas9, sp_cas9_hf1, hifi_cas9, spry_cas9, cas12a_cpf1, sa_cas9, cas_mini")
     min_score_cutoff: float = Field(0.01, ge=0.0, le=1.0, description="Minimum cutting probability threshold")
+    scan_reverse_strand: bool = Field(True, description="Scan both (+) sense and (-) antisense strands")
+    include_bulges: bool = Field(False, description="Include 1-nt DNA and RNA bulge alignments")
 
 
 class OnTargetRequest(BaseModel):
@@ -221,18 +224,20 @@ def align_target(req: AlignRequest):
     except (InvalidGuideError, InvalidPamError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
+    from geneweaver.biology.nucleases import apply_nuclease_fidelity
+
     t_start = time.perf_counter()
-    aligner = CpuAligner(
+    raw_hits, backend_used = EngineRouter.align_sequence(
+        sequence=req.target_dna_sequence.upper(),
         target_guide=clean_g,
         pam_motif=clean_pam,
         max_mismatches=req.max_mismatches,
-        pam_orientation=nuc.pam_orientation
-    )
-
-    raw_hits = aligner.align_sequence(
-        sequence=req.target_dna_sequence.upper(),
+        pam_orientation=nuc.pam_orientation,
+        scan_reverse_strand=req.scan_reverse_strand,
+        include_bulges=req.include_bulges,
+        nuclease_id=nuc.id,
         chrom_name=req.chromosome_name,
-        start_offset=0
+        start_offset=0,
     )
     elapsed = time.perf_counter() - t_start
 
@@ -241,20 +246,32 @@ def align_target(req: AlignRequest):
     g_len = nuc.guide_length_nt
 
     for h in raw_hits:
-        if nuc.pam_orientation == "5_PRIME":
-            cand_pam = h.sequence[:p_len]
-            cand_guide = h.sequence[p_len:p_len + g_len]
+        if h.bulge_type == "NONE":
+            if nuc.pam_orientation == "5_PRIME":
+                cand_pam = h.sequence[:p_len]
+                cand_guide = h.sequence[p_len:p_len + g_len]
+            else:
+                cand_guide = h.sequence[:g_len]
+                cand_pam = h.sequence[g_len:g_len + p_len] if len(h.sequence) >= g_len + p_len else clean_pam
         else:
-            cand_guide = h.sequence[:g_len]
-            cand_pam = h.sequence[g_len:g_len + p_len] if len(h.sequence) >= g_len + p_len else clean_pam
+            cand_pam = h.sequence[:p_len] if nuc.pam_orientation == "5_PRIME" else h.sequence[-p_len:]
+            raw_g = h.sequence[p_len:] if nuc.pam_orientation == "5_PRIME" else h.sequence[:-p_len]
+            _, cand_guide = _find_best_1nt_bulge(clean_g, raw_g, h.bulge_type, max_mismatches=6)
+            if not cand_guide:
+                cand_guide = (raw_g + "A" * g_len)[:g_len]
 
-        cfd = calculate_cfd_score(clean_g, cand_guide, pam=cand_pam)
+        raw_cfd = calculate_cfd_score(clean_g, cand_guide, pam=cand_pam, nuclease_id=nuc.id)
+        if h.bulge_type != "NONE":
+            raw_cfd *= 0.45
+        cfd = apply_nuclease_fidelity(raw_cfd, h.mismatches, nuc.id, h.bulge_type)
+
         if h.hsu_score >= req.min_score_cutoff or cfd >= req.min_score_cutoff:
             ann = annotate_genomic_locus(h.chrom_name, h.global_pos)
             scored_hits.append({
                 "chromosome": h.chrom_name,
                 "position": h.global_pos,
                 "strand": h.strand,
+                "bulge_type": h.bulge_type,
                 "mismatches": h.mismatches,
                 "hsu_score": round(h.hsu_score, 4),
                 "cfd_score": round(cfd, 4),
@@ -274,6 +291,7 @@ def align_target(req: AlignRequest):
         "nuclease": nuc.name,
         "nuclease_cut_geometry": nuc.cut_geometry,
         "pam_orientation": nuc.pam_orientation,
+        "engine_backend": backend_used,
         "elapsed_seconds": round(elapsed, 4),
         "total_bp_scanned": len(req.target_dna_sequence),
         "total_hits_found": len(scored_hits),

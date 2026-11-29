@@ -23,4 +23,4 @@ Write-Host "[*] Launching Streamlit Web App on http://localhost:8501 ..." -Foreg
 Write-Host "[*] Press Ctrl+C to stop the web server." -ForegroundColor Yellow
 Write-Host ""
 
-python -m streamlit run src\geneweaver\web\app.py --server.headless=false --theme.base="dark"
+python -m streamlit run src\geneweaver\web\app.py --server.headless=false --theme.base="light"
