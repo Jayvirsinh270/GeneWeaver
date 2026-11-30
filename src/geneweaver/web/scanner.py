@@ -6,7 +6,7 @@ and high-fidelity nuclease specificity scaling.
 """
 
 import time
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Optional, Tuple
 import pandas as pd
 import streamlit as st
 
@@ -16,7 +16,7 @@ from geneweaver.parser.fasta_streamer import FastaStreamer
 from geneweaver.baseline.cpu_aligner import _find_best_1nt_bulge
 from geneweaver.biology.cfd import calculate_cfd_score
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
-from geneweaver.biology.annotator import annotate_genomic_locus
+from geneweaver.biology.annotator import annotate_genomic_locus, GenomicAnnotationIndex
 from geneweaver.biology.delivery_sim import simulate_in_vivo_delivery
 from geneweaver.biology.nucleases import (
     apply_nuclease_fidelity,
@@ -30,7 +30,7 @@ RESULT_COLUMNS = [
     "Chromosome", "Position", "Strand", "Bulge_Type", "Mismatches",
     "Hsu_Score", "CFD_Score", "Risk_Tier",
     "Gene_Symbol", "Genomic_Feature", "Clinical_Consequence",
-    "Is_Cancer_Hallmark", "Gene_Description", "Sequence"
+    "Annotation_Source", "Is_Cancer_Hallmark", "Gene_Description", "Sequence"
 ]
 
 
@@ -73,6 +73,7 @@ def build_scan_signature(
     cell_type: str,
     delivery: str,
     include_bulges: bool = False,
+    annotation_tag: str = "",
 ) -> Tuple[Any, ...]:
     """Builds a lightweight tuple representing the current scan inputs."""
     return (
@@ -85,6 +86,7 @@ def build_scan_signature(
         cell_type,
         delivery,
         bool(include_bulges),
+        annotation_tag,
     )
 
 
@@ -99,6 +101,9 @@ def execute_alignment_scan(
     delivery_modality: str,
     disease_name: str,
     include_bulges: bool = False,
+    custom_annotation_index: Optional[GenomicAnnotationIndex] = None,
+    coord_offset: int = 0,
+    annotation_tag: str = "",
     show_progress: bool = True,
 ) -> bool:
     """
@@ -168,10 +173,11 @@ def execute_alignment_scan(
         cfd = apply_nuclease_fidelity(raw_cfd, hit.mismatches, curr_nuc.id, hit.bulge_type)
 
         if hit.hsu_score >= min_score or cfd >= min_score:
-            ann = annotate_genomic_locus(hit.chrom_name, hit.global_pos)
+            real_pos = hit.global_pos + int(coord_offset)
+            ann = annotate_genomic_locus(hit.chrom_name, real_pos, custom_index=custom_annotation_index)
             scored_records.append({
                 "Chromosome": hit.chrom_name,
-                "Position": hit.global_pos,
+                "Position": real_pos,
                 "Strand": hit.strand,
                 "Bulge_Type": hit.bulge_type,
                 "Mismatches": hit.mismatches,
@@ -181,6 +187,7 @@ def execute_alignment_scan(
                 "Gene_Symbol": ann.gene_symbol,
                 "Genomic_Feature": ann.feature_type,
                 "Clinical_Consequence": ann.clinical_risk,
+                "Annotation_Source": ann.annotation_source,
                 "Is_Cancer_Hallmark": ann.is_cancer_hallmark,
                 "Gene_Description": ann.gene_description,
                 "Sequence": hit.sequence,
@@ -256,6 +263,7 @@ def execute_alignment_scan(
         cell_type=cell_type,
         delivery=delivery_modality,
         include_bulges=include_bulges,
+        annotation_tag=annotation_tag,
     )
 
     history = st.session_state.get("scan_history", [])

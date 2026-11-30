@@ -14,12 +14,22 @@ sys.path.insert(0, os.path.abspath("src"))
 import streamlit as st
 
 from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
-from geneweaver.biology.gene_search import search_genes_and_diseases, extract_and_design_sgrnas_for_gene
+from geneweaver.biology.annotator import parse_annotation_file
+from geneweaver.biology.ensembl_client import SUPPORTED_SPECIES
+from geneweaver.biology.gene_search import (
+    search_genes_and_diseases,
+    search_genes_with_ensembl,
+    extract_and_design_sgrnas_for_gene,
+)
 from geneweaver.biology.nucleases import get_supported_nucleases
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.presets import CLINICAL_PRESETS, calculate_gc_content, estimate_melting_temp
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
-from geneweaver.parser.reference_fetcher import ReferenceManager, PRESETS
+from geneweaver.parser.reference_fetcher import (
+    ReferenceManager,
+    PRESETS,
+    get_clinical_panel_annotation_index,
+)
 from geneweaver.tui.telemetry import HardwareMonitor
 from geneweaver.web.scanner import build_scan_signature, execute_alignment_scan
 from geneweaver.web.styles import inject_theme_css
@@ -68,6 +78,12 @@ defaults = {
     "theme_seg": "☀️ Light",
     "ui_mode_seg": "🔬 Expert",
     "workspace_nav": WORKSPACES[0],
+    "ensembl_species": "homo_sapiens",
+    "ensembl_live_results": [],
+    "ensembl_last_query": "",
+    "active_ensembl_locus": None,
+    "custom_annotation_index": None,
+    "custom_annotation_name": "",
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -141,19 +157,53 @@ with st.sidebar:
         st.rerun()
 
     st.markdown("---")
-    st.markdown("### 🔍 Search Any Disease" if is_simple else "### 🔍 Disease & Gene Auto-Design")
+    st.markdown("### 🔍 Search Any Disease / Ensembl" if is_simple else "### 🔍 Disease, Gene & Live Ensembl Search")
+    sp_keys = list(SUPPORTED_SPECIES.keys())
+    sel_species = st.selectbox(
+        "Target Genome Species",
+        options=sp_keys,
+        format_func=lambda k: SUPPORTED_SPECIES[k],
+        index=sp_keys.index(st.session_state.ensembl_species) if st.session_state.ensembl_species in sp_keys else 0,
+        key="species_select_box",
+    )
+    st.session_state.ensembl_species = sel_species
+
     search_q = st.text_input(
         "Disease or Gene Symbol",
-        placeholder="Huntington, EGFR, BRCA1, CFTR, PCSK9...",
+        placeholder="e.g. Huntington, EGFR, VEGFA, SOD1, CCR5...",
         key="search_disease_input",
     )
+    fetch_live_btn = st.button(
+        "🌐 Query Live Ensembl REST API" if search_q else "🌐 Enter a gene symbol above to query Ensembl",
+        disabled=not bool(search_q.strip()),
+        width="stretch",
+        key="fetch_ensembl_btn",
+    )
+
+    if fetch_live_btn and search_q.strip():
+        with st.spinner(f"Querying Ensembl ({SUPPORTED_SPECIES[sel_species]}) for `{search_q.strip().upper()}`..."):
+            live_matches = search_genes_with_ensembl(
+                search_q.strip(),
+                species=sel_species,
+                allow_live_ensembl=True,
+            )
+            st.session_state.ensembl_live_results = live_matches
+            st.session_state.ensembl_last_query = f"{sel_species}:{search_q.strip().upper()}"
+            if not live_matches:
+                st.warning(f"No gene or disease found on Ensembl for '{search_q.strip()}'.")
+
     if search_q:
-        matched = search_genes_and_diseases(search_q)
+        cur_query_tag = f"{sel_species}:{search_q.strip().upper()}"
+        if st.session_state.ensembl_last_query == cur_query_tag and st.session_state.ensembl_live_results:
+            matched = st.session_state.ensembl_live_results
+        else:
+            matched = search_genes_and_diseases(search_q) if sel_species == "homo_sapiens" else []
+
         if matched:
             st.caption(f"Found {len(matched)} matching target(s):")
             for g in matched[:3]:
-                with st.expander(f"🧬 **{g.gene_symbol}** — {g.disease_indication}", expanded=True):
-                    st.markdown(f"**Locus:** `{g.chromosome}` · **Status:** {g.therapeutic_phase}")
+                with st.expander(f"🧬 **{g.gene_symbol}** — {g.disease_indication[:42]}", expanded=True):
+                    st.markdown(f"**Locus:** `{g.chromosome}` · **Source:** `{g.source}`")
                     st.caption(g.clinical_summary)
                     active_n = nuc_dict.get(st.session_state.active_nuclease, nuc_dict["sp_cas9"])
                     auto_cands = extract_and_design_sgrnas_for_gene(
@@ -170,12 +220,32 @@ with st.sidebar:
                             width="stretch",
                         ):
                             st.session_state.active_guide = ac.guide_seq
-                            st.session_state.selected_disease_name = f"{g.gene_symbol} ({g.disease_indication})"
+                            st.session_state.selected_disease_name = f"{g.gene_symbol} ({g.disease_indication[:36]})"
                             st.session_state.trigger_scan = True
                             st.toast(f"Adopted {g.gene_symbol} lead guide! Scanning...", icon="🎯")
                             st.rerun()
-        else:
-            st.info(f"No match for '{search_q}'. Try 'Huntington', 'EGFR', 'BRCA1', 'CFTR', 'HBB', 'PCSK9'.")
+
+                    if auto_cands and st.button(
+                        f"🌐 Scan Real {g.gene_symbol} Locus (±10 kb)",
+                        key=f"scan_real_locus_{g.gene_symbol}",
+                        width="stretch",
+                    ):
+                        with st.spinner(f"Fetching real {g.chromosome} genomic slice for {g.gene_symbol}..."):
+                            f_path, c_off, ens_idx = ref_mgr.get_ensembl_gene_locus(g, flank_bp=10_000)
+                        st.session_state.active_ensembl_locus = {
+                            "gene": g.gene_symbol,
+                            "fasta_path": f_path,
+                            "coord_offset": c_off,
+                            "annotation_index": ens_idx,
+                            "label": f"{g.gene_symbol} ({g.chromosome} Real Locus)",
+                        }
+                        st.session_state.active_guide = auto_cands[0].guide_seq
+                        st.session_state.selected_disease_name = f"{g.gene_symbol} (Real {g.chromosome} Locus)"
+                        st.session_state.trigger_scan = True
+                        st.toast(f"Loaded real {g.gene_symbol} locus FASTA + exons!", icon="🧬")
+                        st.rerun()
+        elif not fetch_live_btn:
+            st.info(f"No local match for '{search_q}'. Click **Query Live Ensembl REST API** above to fetch any real gene!")
 
     st.markdown("---")
     st.markdown("### 1. Clinical Presets")
@@ -273,22 +343,49 @@ with st.sidebar:
     raw_pam = pam_choice.split()[0]
     st.session_state.active_pam = raw_pam
 
-    with st.expander("⚙️ Genome Source, Sensitivity & Delivery", expanded=False):
+    with st.expander("⚙️ Genome Source, BED/GTF Tracks & Delivery", expanded=False):
+        source_choices = ["Benchmark / Clinical Preset", "Upload Custom .FASTA"]
+        if st.session_state.active_ensembl_locus is not None:
+            source_choices.append("Active Ensembl Gene Locus")
+            default_src_idx = 2
+        else:
+            default_src_idx = 0
+
         data_source_mode = st.radio(
             "Genome Source",
-            ["Benchmark Preset", "Upload Custom .FASTA"],
+            source_choices,
+            index=default_src_idx,
             horizontal=True,
         )
         fasta_target_path = ""
-        if data_source_mode == "Benchmark Preset":
+        active_coord_offset = 0
+        active_annotation_index = st.session_state.custom_annotation_index
+        active_annotation_tag = st.session_state.custom_annotation_name or "default"
+
+        if data_source_mode == "Benchmark / Clinical Preset":
             preset_options = ref_mgr.list_available_presets()
+            preset_keys = list(preset_options.keys())
+            dflt_p_idx = preset_keys.index("synthetic_1mb") if "synthetic_1mb" in preset_keys else 0
             selected_preset_key = st.selectbox(
                 "Preset File",
-                options=list(preset_options.keys()),
+                options=preset_keys,
+                index=dflt_p_idx,
                 format_func=lambda k: preset_options[k],
+                key="preset_file_select",
             )
             fasta_target_path = ref_mgr.get_preset_path(selected_preset_key, default_guide=raw_guide)
             st.caption(f"📄 `{os.path.basename(fasta_target_path)}` ({PRESETS[selected_preset_key]['length_bp']:,} bp)")
+            if selected_preset_key == "real_clinical_panel" and active_annotation_index is None:
+                active_annotation_index = get_clinical_panel_annotation_index()
+                active_annotation_tag = "clinical_panel_exons"
+        elif data_source_mode == "Active Ensembl Gene Locus" and st.session_state.active_ensembl_locus is not None:
+            ens_loc = st.session_state.active_ensembl_locus
+            fasta_target_path = ens_loc["fasta_path"]
+            active_coord_offset = ens_loc["coord_offset"]
+            if active_annotation_index is None:
+                active_annotation_index = ens_loc["annotation_index"]
+                active_annotation_tag = f"ensembl_{ens_loc['gene']}"
+            st.success(f"🧬 Active Ensembl Slice: **{ens_loc['label']}**")
         else:
             uploaded_file = st.file_uploader("Upload .fa / .fasta file", type=["fa", "fasta", "fna"])
             if uploaded_file is not None:
@@ -298,6 +395,26 @@ with st.sidebar:
                 with open(fasta_target_path, "wb") as f:
                     f.write(uploaded_file.getbuffer())
                 st.success(f"Uploaded: `{uploaded_file.name}` ({os.path.getsize(fasta_target_path):,} bytes)")
+
+        # Custom BED / GTF / GFF3 Annotation Track Overlay
+        uploaded_ann = st.file_uploader(
+            "Overlay Gene Annotation Track (.bed / .gtf / .gff3)",
+            type=["bed", "gtf", "gff", "gff3"],
+            key="ann_track_uploader",
+        )
+        if uploaded_ann is not None:
+            ann_text = uploaded_ann.getvalue().decode("utf-8", errors="replace")
+            parsed_idx = parse_annotation_file(uploaded_ann.name, ann_text)
+            st.session_state.custom_annotation_index = parsed_idx
+            st.session_state.custom_annotation_name = uploaded_ann.name
+            active_annotation_index = parsed_idx
+            active_annotation_tag = f"track_{uploaded_ann.name}_{parsed_idx.interval_count}"
+            st.success(f"🗂️ Loaded {parsed_idx.interval_count:,} intervals from `{uploaded_ann.name}`")
+        elif st.session_state.custom_annotation_index is not None:
+            if st.button("🗑️ Clear Custom Annotation Track", width="stretch", key="clear_ann_track_btn"):
+                st.session_state.custom_annotation_index = None
+                st.session_state.custom_annotation_name = ""
+                st.rerun()
 
         max_mismatches = st.slider(
             "Allowed Typos" if is_simple else "Max Allowed Mismatches",
@@ -355,6 +472,9 @@ if should_scan:
         delivery_modality=st.session_state.active_delivery,
         disease_name=st.session_state.selected_disease_name,
         include_bulges=include_bulges,
+        custom_annotation_index=active_annotation_index,
+        coord_offset=active_coord_offset,
+        annotation_tag=active_annotation_tag,
         show_progress=not is_boot_scan,
     )
     if success and not is_boot_scan:
@@ -416,6 +536,7 @@ current_sig = build_scan_signature(
     cell_type=st.session_state.active_cell_type,
     delivery=st.session_state.active_delivery,
     include_bulges=include_bulges,
+    annotation_tag=active_annotation_tag,
 )
 if st.session_state.scan_completed and st.session_state.get("last_scan_signature") != current_sig:
     stale_c1, stale_c2 = st.columns([4, 1])

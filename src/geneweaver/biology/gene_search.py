@@ -6,9 +6,14 @@ Automatically extracts exonic protospacers, evaluates Doench '16 on-target effic
 and ranks clinical-grade lead guide RNAs.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Dict, Optional
 from geneweaver.baseline.cpu_aligner import matches_pam
+from geneweaver.biology.ensembl_client import (
+    DEFAULT_CACHE_DIR,
+    EnsemblExonFeature,
+    fetch_ensembl_gene,
+)
 from geneweaver.biology.on_target import evaluate_on_target_efficiency, OnTargetScore
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
 from geneweaver.parser.bit_encoder import get_reverse_complement
@@ -16,7 +21,7 @@ from geneweaver.parser.bit_encoder import get_reverse_complement
 
 @dataclass
 class TargetGeneEntry:
-    """Represents a clinically validated human gene target."""
+    """Represents a clinically validated or Ensembl-fetched gene target."""
     gene_symbol: str
     disease_indication: str
     chromosome: str
@@ -25,7 +30,11 @@ class TargetGeneEntry:
     strand: str
     clinical_summary: str
     therapeutic_phase: str
-    target_exon_sequence: str  # 100-250 bp verified human target exon slice
+    target_exon_sequence: str  # 100-600 bp target exon slice
+    species: str = "homo_sapiens"
+    ensembl_id: str = ""
+    source: str = "Curated Clinical DB"
+    exons: List[EnsemblExonFeature] = field(default_factory=list)
 
 
 @dataclass
@@ -184,6 +193,47 @@ def search_genes_and_diseases(query: str) -> List[TargetGeneEntry]:
             q in entry.clinical_summary.lower() or
             q in entry.chromosome.lower()):
             matches.append(entry)
+
+    return matches
+
+
+def search_genes_with_ensembl(
+    query: str,
+    species: str = "homo_sapiens",
+    allow_live_ensembl: bool = True,
+    cache_dir: str = DEFAULT_CACHE_DIR,
+) -> List[TargetGeneEntry]:
+    """
+    Searches curated clinical targets and optionally queries the Ensembl REST API
+    (with disk caching & offline fallback) for any real gene symbol across supported species.
+    """
+    q_clean = query.strip()
+    if not q_clean:
+        return list(GENE_DATABASE.values())
+
+    matches = search_genes_and_diseases(q_clean) if species == "homo_sapiens" else []
+
+    # Query Ensembl REST if requested and either no local exact symbol match exists or non-human species
+    exact_local = any(m.gene_symbol.upper() == q_clean.upper() for m in matches)
+    if allow_live_ensembl and (not exact_local or species != "homo_sapiens"):
+        ens_res = fetch_ensembl_gene(q_clean, species=species, cache_dir=cache_dir)
+        if ens_res is not None:
+            ens_entry = TargetGeneEntry(
+                gene_symbol=ens_res.gene_symbol,
+                disease_indication=ens_res.description or f"{ens_res.gene_symbol} ({ens_res.species})",
+                chromosome=ens_res.chromosome,
+                locus_start=ens_res.locus_start,
+                locus_end=ens_res.locus_end,
+                strand=ens_res.strand,
+                clinical_summary=f"{ens_res.description} [Ensembl ID: {ens_res.ensembl_id}, {len(ens_res.exons)} canonical exons]",
+                therapeutic_phase=f"{ens_res.source} ({ens_res.species})",
+                target_exon_sequence=ens_res.exon_sequence,
+                species=ens_res.species,
+                ensembl_id=ens_res.ensembl_id,
+                source=ens_res.source,
+                exons=ens_res.exons,
+            )
+            matches = [ens_entry] + [m for m in matches if m.gene_symbol.upper() != ens_entry.gene_symbol.upper()]
 
     return matches
 

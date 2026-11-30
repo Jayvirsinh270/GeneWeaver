@@ -41,6 +41,7 @@ data/*.fasta
 data/*.fna
 data/references/
 data/uploads/
+data/cache/
 !data/.gitkeep
 
 # IDE & Editor

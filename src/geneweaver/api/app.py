@@ -6,7 +6,7 @@ Includes auto-generated Swagger UI (/docs) and OpenAPI specification.
 """
 
 import time
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -60,7 +60,13 @@ from geneweaver.biology.epigenetic import (
     generate_promoter_window_profile,
     get_clinical_epigenetic_presets
 )
-from geneweaver.biology.gene_search import search_genes_and_diseases, extract_and_design_sgrnas_for_gene, GENE_DATABASE
+from geneweaver.biology.gene_search import (
+    search_genes_and_diseases,
+    search_genes_with_ensembl,
+    extract_and_design_sgrnas_for_gene,
+    GENE_DATABASE,
+)
+from geneweaver.biology import ensembl_client
 
 app = FastAPI(
     title="GeneWeaver REST API",
@@ -450,9 +456,17 @@ def generate_primers(req: PrimerRequest):
     }
 
 
-@app.get("/api/v1/genes", summary="Search Clinical Human Gene & Disease Database")
-def search_genes(query: str = Query("", description="Disease or gene symbol search term")):
-    results = search_genes_and_diseases(query)
+@app.get("/api/v1/genes", summary="Search Clinical & Live Ensembl Gene Database")
+def search_genes(
+    query: Annotated[str, Query(description="Disease or gene symbol search term")] = "",
+    species: Annotated[str, Query(description="Ensembl species (homo_sapiens, mus_musculus, danio_rerio)")] = "homo_sapiens",
+    live_ensembl: Annotated[bool, Query(description="Query Ensembl REST API if not found locally")] = False,
+):
+    results = (
+        search_genes_with_ensembl(query, species=species, allow_live_ensembl=True)
+        if live_ensembl
+        else search_genes_and_diseases(query)
+    )
     formatted = []
     for g in results:
         leads = extract_and_design_sgrnas_for_gene(g, max_candidates=2)
@@ -460,6 +474,8 @@ def search_genes(query: str = Query("", description="Disease or gene symbol sear
             "gene_symbol": g.gene_symbol,
             "disease_indication": g.disease_indication,
             "chromosome": g.chromosome,
+            "source": g.source,
+            "ensembl_id": g.ensembl_id,
             "therapeutic_phase": g.therapeutic_phase,
             "clinical_summary": g.clinical_summary,
             "recommended_guides": [
@@ -473,7 +489,59 @@ def search_genes(query: str = Query("", description="Disease or gene symbol sear
                 for l in leads
             ]
         })
-    return {"query": query, "count": len(formatted), "results": formatted}
+    return {"query": query, "species": species, "count": len(formatted), "results": formatted}
+
+
+@app.get("/api/v1/ensembl/gene/{symbol}", summary="Fetch Real Gene Structure, Exons & sgRNAs via Ensembl REST")
+def get_ensembl_gene_endpoint(
+    symbol: str,
+    species: Annotated[str, Query(description="Species name (e.g. homo_sapiens, mus_musculus)")] = "homo_sapiens",
+    nuclease_id: Annotated[str, Query(description="Nuclease system for sgRNA extraction")] = "sp_cas9",
+):
+    ens_res = ensembl_client.fetch_ensembl_gene(symbol, species=species)
+    if ens_res is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Gene '{symbol}' could not be retrieved from Ensembl ({species}).",
+        )
+    from geneweaver.biology.gene_search import TargetGeneEntry
+    nuc_dict = get_supported_nucleases()
+    nuc = nuc_dict.get(nuclease_id, nuc_dict["sp_cas9"])
+    entry = TargetGeneEntry(
+        gene_symbol=ens_res.gene_symbol,
+        disease_indication=ens_res.description,
+        chromosome=ens_res.chromosome,
+        locus_start=ens_res.locus_start,
+        locus_end=ens_res.locus_end,
+        strand=ens_res.strand,
+        clinical_summary=ens_res.description,
+        therapeutic_phase=ens_res.source,
+        target_exon_sequence=ens_res.exon_sequence,
+        species=ens_res.species,
+        ensembl_id=ens_res.ensembl_id,
+        source=ens_res.source,
+        exons=ens_res.exons,
+    )
+    leads = extract_and_design_sgrnas_for_gene(
+        entry,
+        target_pam=nuc.canonical_pam,
+        max_candidates=5,
+        pam_orientation=nuc.pam_orientation,
+        guide_length=nuc.guide_length_nt,
+    )
+    return {
+        "gene_symbol": ens_res.gene_symbol,
+        "ensembl_id": ens_res.ensembl_id,
+        "species": ens_res.species,
+        "chromosome": ens_res.chromosome,
+        "locus_start": ens_res.locus_start,
+        "locus_end": ens_res.locus_end,
+        "strand": ens_res.strand,
+        "source": ens_res.source,
+        "exon_count": len(ens_res.exons),
+        "target_exon_length_bp": len(ens_res.exon_sequence),
+        "recommended_guides": [l.__dict__ for l in leads],
+    }
 
 
 @app.get("/api/v1/nucleases", summary="List Registered Endonuclease Systems")

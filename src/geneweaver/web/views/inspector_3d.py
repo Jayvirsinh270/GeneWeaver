@@ -145,6 +145,7 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
                 <strong>Gene:</strong> <code>{row.get('Gene_Symbol', 'N/A')}</code> &nbsp;|&nbsp;
                 <strong>Strand:</strong> <code>{row.get('Strand', '(+)')}</code> &nbsp;|&nbsp;
                 <strong>Bulge:</strong> <code>{bulge_type}</code> &nbsp;|&nbsp;
+                <strong>Source:</strong> <code>{row.get('Annotation_Source', 'Curated / Heuristic')}</code> &nbsp;|&nbsp;
                 <strong>Clinical Impact:</strong> <code>{row.get('Clinical_Consequence', 'N/A')}</code><br/>
                 <span style="color: var(--text-secondary); font-size: 0.9rem; display: inline-block; margin-top: 6px;">
                     {row.get('Gene_Description', '')}
