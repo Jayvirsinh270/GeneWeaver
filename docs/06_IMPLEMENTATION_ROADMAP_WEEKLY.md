@@ -179,4 +179,4 @@ graph TD
 - [ ] Command-Line Interface (CLI) callable via `geneweaver scan --fasta hg38.fa --guide ...`.
 - [ ] Comprehensive documentation with full architectural blueprints and diagrams.
 - [ ] Full unit and integration test suite passing with $> 85\%$ code coverage.
-- [ ] Performance benchmark report demonstrating sub-3-minute scan on human genome scale.
+- [ ] Reproducible performance benchmark report with hardware details and human-genome-scale validation.

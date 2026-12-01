@@ -48,6 +48,14 @@ def test_api_root():
     assert len(data["capabilities"]) >= 5
 
 
+def test_api_health():
+    from geneweaver.api.app import health
+
+    data = health()
+    assert data["status"] == "healthy"
+    assert data["version"] == "2.5.0"
+
+
 def test_api_on_target():
     req = OnTargetRequest(
         guide_sequence="GAGTCCGAGCAGAAGAAGAA",

@@ -2,7 +2,7 @@
 
 ## 1. Executive Summary & Vision
 
-**GeneWeaver** is an enterprise-grade, GPU-accelerated computational genomics engine purpose-built to eliminate the primary bottleneck in therapeutic gene editing: **CRISPR-Cas9 off-target mutation detection across whole-genome scales**. 
+**GeneWeaver** is a GPU-accelerated computational genomics prototype for exploring CRISPR-Cas9 off-target detection across whole-genome-scale inputs.
 
 The human genome spans roughly **3.2 billion base pairs ($3.2 \times 10^9\text{ bp}$)**. When clinical researchers design single guide RNAs (sgRNAs) targeting a specific disease locus (such as sickle cell anemia or Huntington's disease), the Cas9 endonuclease can tolerate minor mismatches (1–5 base pair discrepancies) and inadvertently cleave non-target genomic sites, leading to oncogenic translocations, gene disruptions, or cell death.
 

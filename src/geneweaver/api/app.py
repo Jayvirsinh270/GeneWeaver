@@ -5,6 +5,7 @@ base editing (CBE/ABE) deamination windows, pegRNA prime editing, and in-vivo de
 Includes auto-generated Swagger UI (/docs) and OpenAPI specification.
 """
 
+import os
 import time
 from typing import Annotated, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Query, status
@@ -76,16 +77,24 @@ app = FastAPI(
         "Base Editing (CBE/ABE) bystander quantification, Prime Editing pegRNA architecture, "
         "and Preclinical In-Vivo Delivery kinetics."
     ),
-    version="2.1.0",
+    version="2.5.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )
 
-# Enable CORS for frontend and notebook access
+# Restrict browser access unless explicitly deployed with additional origins.
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "GENEWEAVER_ALLOWED_ORIGINS",
+        "http://localhost:8501,http://127.0.0.1:8501",
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=allowed_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -202,8 +211,11 @@ class EpigeneticModulationRequest(BaseModel):
 def root():
     return {
         "engine": "GeneWeaver CRISPR Discovery & Precision Editing Engine",
-        "version": "2.1.0",
+        "version": "2.5.0",
         "status": "ONLINE",
+        "research_disclaimer": (
+            "Research and software evaluation only; outputs are not validated for clinical use."
+        ),
         "documentation_url": "/docs",
         "capabilities": [
             "dual_mode_alignment",
@@ -216,6 +228,14 @@ def root():
             "pcr_validation_primer_synthesis",
             "clinical_gene_disease_search"
         ]
+    }
+
+
+@app.get("/health", summary="Lightweight Service Health Check")
+def health():
+    return {
+        "status": "healthy",
+        "version": "2.5.0",
     }
 
 

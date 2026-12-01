@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install streamlit plotly pandas numpy biopython textual rich reportlab fastapi pydantic pyyaml dask distributed httpx pytest
+          pip install -e ".[dev]"
 
       - name: Run Test Suite with Pytest
         env:

@@ -16,7 +16,15 @@ import subprocess
 def cmd_benchmark_cpu(args):
     """Executes Phase 1 CPU baseline benchmark."""
     from benchmarks.run_cpu_baseline import run_benchmark
-    run_benchmark(length_bp=args.length, chunk_size=args.chunk_size, guide=args.guide)
+    run_benchmark(
+        length_bp=args.length,
+        chunk_size=args.chunk_size,
+        guide=args.guide,
+        repeats=getattr(args, "repeats", 3),
+        warmups=getattr(args, "warmups", 1),
+        seed=getattr(args, "seed", 42),
+        output_json=getattr(args, "output_json", ""),
+    )
 
 def cmd_scan(args):
     """Executes CRISPR off-target alignment scan."""
@@ -50,6 +58,10 @@ def main():
     p_bench.add_argument("--length", type=int, default=1_000_000, help="Benchmark sequence length in bp")
     p_bench.add_argument("--chunk-size", type=int, default=250_000, help="Streaming chunk size")
     p_bench.add_argument("--guide", type=str, default="GAGTCCGAGCAGAAGAAGAA", help="Target guide 20nt")
+    p_bench.add_argument("--repeats", type=int, default=3, help="Number of measured runs")
+    p_bench.add_argument("--warmups", type=int, default=1, help="Number of warm-up runs")
+    p_bench.add_argument("--seed", type=int, default=42, help="Synthetic genome random seed")
+    p_bench.add_argument("--output-json", type=str, default="", help="JSON benchmark report path")
 
     # Subcommand: scan
     p_scan = subparsers.add_parser("scan", help="Run alignment scan")

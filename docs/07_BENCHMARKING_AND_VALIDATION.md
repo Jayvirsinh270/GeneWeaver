@@ -1,5 +1,7 @@
 # Benchmarking, Validation & Performance Profiling
 
+> **Status:** This document is a benchmark protocol and planning record. The tables below combine projected and historical values and have not all been reproducibly validated in this repository. Use `benchmarks/` for executable measurements and report hardware, driver, package versions, dataset hash, repetitions, and statistical spread with every published result.
+
 ## 1. Benchmarking Methodology & Protocol
 
 To substantiate GeneWeaver's claim of an order-of-magnitude leap in computational bioinformatics, a rigorous, reproducible benchmarking harness is established.

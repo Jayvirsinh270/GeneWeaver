@@ -23,22 +23,12 @@ RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.11 1 &
 
 WORKDIR /app
 
-# Install Python dependencies
-COPY pyproject.toml .
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir \
-    streamlit \
-    plotly \
-    pandas \
-    numpy \
-    biopython \
-    textual \
-    rich \
-    reportlab \
-    pytest
-
 # Copy application source code
 COPY . .
+
+# Install the application and its declared runtime dependencies
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir ".[cuda]"
 
 # Expose Streamlit web portal port
 EXPOSE 8501

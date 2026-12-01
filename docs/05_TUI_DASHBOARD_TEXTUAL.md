@@ -16,7 +16,7 @@ GeneWeaver provides a **Terminal User Interface (TUI)** built with **Textual** (
 
 ```
 +---------------------------------------------------------------------------------------------------+
-| GeneWeaver v1.0.0 | GPU-Accelerated CRISPR Engine | Target: ATGCGATCGATCGAACGTAC (PAM: NGG)      |
+| GeneWeaver v2.5.0 | GPU-Accelerated CRISPR Engine | Target: ATGCGATCGATCGAACGTAC (PAM: NGG)      |
 +---------------------------------------------------------------------------------------------------+
 | GPU 0: NVIDIA RTX 4090 [■■■■■■■■■■■■■■■■■■■■ 98%] 67°C | VRAM: 4.8 GB / 24.0 GB (Pinned: 1.2GB)    |
 | GPU 1: NVIDIA RTX 4090 [■■■■■■■■■■■■■■■■■■■■ 97%] 65°C | VRAM: 4.7 GB / 24.0 GB (Pinned: 1.2GB)    |

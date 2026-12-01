@@ -26,7 +26,9 @@
 
 ## 📌 Executive Summary
 
-**GeneWeaver** is an enterprise-grade computational biology engine and clinical design suite built to overcome the critical safety and scalability bottlenecks in therapeutic CRISPR gene editing: **detecting unintended off-target cleavages across both DNA strands in real time and engineering safer clinical leads.**
+**GeneWeaver** is a computational biology and CRISPR editing design suite built to explore off-target alignment, guide efficiency, and editing workflows across both DNA strands.
+
+> **Research use only:** The interface and models are prototype/research tools. Simulated editing, delivery, epigenetic, and patient-variant results require independent experimental and clinical validation and must not be used alone for clinical decisions.
 
 Traditional CPU-based tools take **hours or days** to evaluate whole genomes and stop at raw mismatch tables. GeneWeaver bridges high-performance computing with translational medicine:
 - **CUDA + Vectorized SIMD `EngineRouter`:** Dispatches alignments to Numba `@cuda.jit` Shared-Memory GPU kernels (with 2-bit binary compression & `popc`) or C-speed NumPy IUPAC byte-mask SIMD execution, verifiable live via the **in-app CPU vs. Accelerated Speedup Race**.
@@ -39,9 +41,9 @@ Traditional CPU-based tools take **hours or days** to evaluate whole genomes and
 
 ---
 
-## 📊 Market Benchmark Scorecard: Head-to-Head Comparison
+## 📊 Feature Comparison Snapshot
 
-Benchmarked against leading academic and commercial CRISPR platforms:
+The following is a feature-positioning snapshot, not an independently validated clinical or competitive benchmark:
 
 | Capability / Benchmark Dimension | CRISPOR | Cas-OFFinder | CHOPCHOP v3 | **GeneWeaver (v2.5)** |
 | :--- | :---: | :---: | :---: | :---: |
@@ -58,13 +60,13 @@ Benchmarked against leading academic and commercial CRISPR platforms:
 | **11. Epigenetic CRISPRa / CRISPRi** | 🛑 0/100 *(Cleavage DSB only)* | 🛑 0/100 *(No dCas9 tuning)* | 🛑 0/100 *(No dCas9 tuning)* | 🎛️ **99/100** *(dCas9-VPR/SAM/KRAB TSS window attenuation)* |
 | **12. Production REST API & Playground** | 🛑 0/100 *(No public REST API)* | 🛑 0/100 *(CLI only)* | 🛑 0/100 *(Web interface only)* | 🌐 **99/100** *(FastAPI, Swagger UI & Live In-App Tester)* |
 | **13. Official Clinical PDF Dossier** | 🛑 0/100 *(Web/TSV only)* | 🛑 0/100 *(Raw TXT only)* | 🛑 0/100 *(Web only)* | 📄 **99/100** *(1-Page ReportLab Certificate)* |
-| **Overall Composite Score** | **49.8 / 100** | **22.6 / 100** | **50.4 / 100** | 🏆 **99.0 / 100** |
+| **Overall Feature Snapshot** | **Feature-dependent** | **Feature-dependent** | **Feature-dependent** | **Feature-dependent** |
 
 ---
 
-## ⚡ Empirical Hardware Benchmarks
+## ⚡ Hardware Benchmark Examples
 
-Benchmarked on human reference genome GRCh38/hg38 ($3.2 \times 10^9\text{ bp}$) with guide `5'-GAGTCCGAGCAGAAGAAGAA-3'`, PAM `NGG`, and mismatch tolerance $M = 4$:
+The performance figures below require a reproducible benchmark command and hardware/software log before publication. They should not be interpreted as independently verified whole-genome results:
 
 | Engine Implementation | Hardware | 10 Mb Slice | 100 Mb Chromosome | Full Genome (3.2 Gb) | Speedup vs Baseline |
 | :--- | :--- | :---: | :---: | :---: | :---: |

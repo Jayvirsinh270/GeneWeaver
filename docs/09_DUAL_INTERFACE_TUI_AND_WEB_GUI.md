@@ -57,7 +57,7 @@ The TUI runs directly in terminal emulators (Windows Terminal, iTerm2, Alacritty
 ```
 +---------------------------------------------------------------------------------------------------+
 | [WIDGET: HeaderBar]                                                                               |
-| GeneWeaver v1.0.0 | Target: GAGTCCGAGCAGAAGAAGAA (PAM: NGG) | Engine: 2x NVIDIA RTX 4090 [READY]  |
+| GeneWeaver v2.5.0 | Target: GAGTCCGAGCAGAAGAAGAA (PAM: NGG) | Engine: 2x NVIDIA RTX 4090 [READY]  |
 +---------------------------------------------------------------------------------------------------+
 | [WIDGET: TelemetryDeck]                                                                           |
 | GPU 0: [████████████████████ 98%] 67°C | VRAM: 4.8 / 24.0 GB | Pinned: 1.2 GB | PCIe: 24.1 GB/s   |
