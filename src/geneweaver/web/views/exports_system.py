@@ -10,19 +10,22 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from geneweaver import __version__
 from geneweaver.api.app import (
     AlignRequest,
     BaseEditRequest,
+    BatchScreenRequest,
     DeliverySimRequest,
     OnTargetRequest,
     PrimeEditRequest,
     align_target,
+    batch_screen_endpoint,
     design_pegrna_endpoint,
     get_on_target_score,
     simulate_base_edit_endpoint,
     simulate_delivery_endpoint,
 )
-from geneweaver.biology.primer import design_validation_primers
+from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
 from geneweaver.cuda.router import run_engine_speedup_race
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
@@ -56,6 +59,8 @@ def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
             res = simulate_base_edit_endpoint(BaseEditRequest(**payload))
         elif endpoint == "/api/v1/prime-edit":
             res = design_pegrna_endpoint(PrimeEditRequest(**payload))
+        elif endpoint == "/api/v1/batch-screen":
+            res = batch_screen_endpoint(BatchScreenRequest(**payload))
         else:
             res = simulate_delivery_endpoint(DeliverySimRequest(**payload))
 
@@ -110,10 +115,10 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 bed_lines = [f"#track name=GeneWeaver_OffTargets description='GeneWeaver Off-Target Cleavage Sites for {m['guide_used']}' useScore=1"]
                 for _, r in df.iterrows():
                     chrom = r["Chromosome"]
-                    start = max(0, r["Position"])
-                    end = start + 23
+                    start = max(0, int(r["Position"]))
+                    end = start + max(1, len(str(r["Sequence"])))
                     score_int = int(r["Hsu_Score"] * 1000)
-                    strand = r["Strand"]
+                    strand = "-" if "-" in str(r["Strand"]) else "+"
                     bed_lines.append(f"{chrom}\t{start}\t{end}\t{r['Gene_Symbol']}_M{r['Mismatches']}\t{score_int}\t{strand}")
                 st.download_button(
                     label="🧬 UCSC BED",
@@ -126,7 +131,20 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
             with exp4:
                 primer_records = []
                 for _, r in df.head(15).iterrows():
-                    pset = design_validation_primers(r["Chromosome"], r["Position"], r["Sequence"])
+                    up_f, down_f = extract_flanking_from_fasta(
+                        fasta_path=m.get("fasta_target_path", ""),
+                        chrom_name=str(r["Chromosome"]),
+                        cut_pos=int(r["Position"]),
+                        locus_len=len(str(r["Sequence"])),
+                        coord_offset=int(m.get("coord_offset", 0)),
+                    )
+                    pset = design_validation_primers(
+                        r["Chromosome"],
+                        int(r["Position"]),
+                        r["Sequence"],
+                        flanking_upstream=up_f,
+                        flanking_downstream=down_f,
+                    )
                     primer_records.append({
                         "Locus": f"{r['Chromosome']}:{r['Position']}",
                         "Gene": r["Gene_Symbol"],
@@ -134,6 +152,10 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                         "Forward_Tm": pset.forward_tm,
                         "Reverse_Primer_5to3": pset.reverse_primer,
                         "Reverse_Tm": pset.reverse_tm,
+                        "Tm_Delta_C": pset.tm_delta_c,
+                        "Self_Dimer_Risk": pset.self_dimer_risk,
+                        "Quality_Tier": pset.primer_quality_tier,
+                        "Flanking_Source": pset.flanking_source,
                         "Amplicon_bp": pset.amplicon_length_bp,
                     })
                 primer_df = pd.DataFrame(primer_records)
@@ -148,19 +170,20 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
             with exp5:
                 report_text = (
                     "================================================================================\n"
-                    "GENEWEAVER CRISPR-CAS9 OFF-TARGET & ON-TARGET CLINICAL AUDIT DOSSIER\n"
+                    f"GENEWEAVER v{__version__} CRISPR OFF-TARGET & ON-TARGET CLINICAL AUDIT DOSSIER\n"
                     "================================================================================\n"
                     f"Timestamp:               {time.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
+                    f"Engine Backend:          {m.get('backend_name', 'Vectorized SIMD Engine')}\n"
                     f"Therapeutic Target:      {m['disease_name']}\n"
+                    f"Nuclease & PAM:          {m.get('nuclease_name', 'SpCas9')} ({m['pam_used']})\n"
                     f"Guide RNA Sequence:      5'-{m['guide_used']}-3'\n"
-                    f"PAM Motif:               {m['pam_used'][:3]}\n"
                     f"Genomic Bases Scanned:   {m['total_bp']:,} bp\n"
                     f"Throughput Achieved:     {m['throughput_mbp']:.2f} Mbp/s\n"
                     f"Elapsed Execution Time:  {m['elapsed']:.4f} s\n\n"
                     "EFFICACY & SPECIFICITY METRICS:\n"
                     "--------------------------------------------------------------------------------\n"
                     f"On-Target Cleavage Score:{m['on_target_score']}/100 ({m['on_target_tier']})\n"
-                    f"Total Candidate Sites:   {m['total_candidates']}\n"
+                    f"Total Candidate Sites:   {m['total_candidates']} (+{m.get('plus_strand_count', 0)} / -{m.get('minus_strand_count', 0)} / {m.get('bulge_hits_count', 0)} bulges)\n"
                     f"High-Risk Off-Targets:   {m['high_risk_count']}\n"
                     f"Exonic Disruptions:      {m['exonic_hits_count']}\n"
                     f"Cancer Hallmark Hits:    {m['cancer_hallmark_hits_count']}\n"
@@ -170,7 +193,8 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 )
                 for _, r in df.sort_values(by="Hsu_Score", ascending=False).head(10).iterrows():
                     report_text += (
-                        f"{r['Chromosome']:<10} Pos: {r['Position']:<10} Gene: {r['Gene_Symbol']:<10} "
+                        f"{r['Chromosome']:<10} Pos: {r['Position']:<10} {r.get('Strand', '(+)'):<4} "
+                        f"Bulge: {r.get('Bulge_Type', 'NONE'):<10} Gene: {r['Gene_Symbol']:<10} "
                         f"Exon: {r['Genomic_Feature']:<16} Hsu: {r['Hsu_Score']:<8} "
                         f"CFD: {r['CFD_Score']:<8} Locus: {r['Sequence']}\n"
                     )
@@ -204,6 +228,13 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "guide_sequence": guide_20,
                 "pam_motif": "NGG",
                 "target_dna_sequence": f"ACGT{guide_20}AGGTTACG",
+                "chromosome_name": "chr1",
+                "max_mismatches": 3,
+                "nuclease_id": "sp_cas9",
+            },
+            "/api/v1/batch-screen": {
+                "guides": [guide_20, "CTAACAGTTGCTTTTATCAC"],
+                "target_dna_sequence": f"ACGT{guide_20}AGGTTACGCTAACAGTTGCTTTTATCACAGG",
                 "chromosome_name": "chr1",
                 "max_mismatches": 3,
                 "nuclease_id": "sp_cas9",

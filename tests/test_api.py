@@ -268,4 +268,39 @@ def test_api_promoter_curve():
     assert pts[0]["distance_from_tss_bp"] == -600
 
 
+def test_api_batch_screen_and_primer_qc():
+    from geneweaver.api.app import BatchScreenRequest, batch_screen_endpoint
+
+    g_clean = "GAGTCCGAGCAGAAGAAGAA"
+    g_noisy = "CTAACAGTTGCTTTTATCAC"
+    off_a = "A" + g_noisy[1:] + "AGG"
+    dna = f"ACGTACGT{g_clean}AGGTTTTTTTT{g_noisy}AGG{off_a}{off_a}"
+
+    req = BatchScreenRequest(
+        guides=[g_noisy, g_clean],
+        target_dna_sequence=dna,
+        chromosome_name="chr1",
+        max_mismatches=2,
+        nuclease_id="sp_cas9",
+    )
+    res = batch_screen_endpoint(req)
+    assert res["top_lead"]["guide_seq"] == g_clean
+    assert len(res["results"]) == 2
+    assert res["results"][0]["rank"] == 1
+
+    p_req = PrimerRequest(
+        chromosome="chr1",
+        cut_position=1000,
+        locus_sequence="GAGTCCGAGCAGAAGAAGAATGG",
+        flanking_upstream="ACGTACGTACGTGCATGCTAGCTAGCATCGATCGATCGATCGATCGATCGATCGATCGATCGATCG",
+        flanking_downstream="TTGCAACGTACGTACGATCGATCGTAGCTAGCTAGCATCGATCGATCGATCGATCGATCGATCGAT",
+    )
+    p_res = generate_primers(p_req)
+    assert p_res["flanking_source"] == "Genomic FASTA"
+    assert "tm_delta_c" in p_res
+    assert "self_dimer_risk" in p_res
+    assert "primer_quality_tier" in p_res
+
+
+
 

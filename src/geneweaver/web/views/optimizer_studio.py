@@ -3,9 +3,11 @@ Workspace 3: Autonomous Auto-Repair Studio, Clickable Mutation Scratchpad & Mult
 """
 
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from geneweaver.biology.batch_screener import screen_guides_batch
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.optimizer import repair_and_optimize_guide
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
@@ -40,14 +42,23 @@ def _mutate_scratch_base(idx: int) -> None:
     st.session_state.scratchpad_text_input = new_seq
 
 
-def render_optimizer_workspace(is_light: bool, raw_guide: str, raw_pam: str) -> None:
-    """Renders Workspace 3: Auto-Repair, Clickable Mutation Scratchpad & Head-to-Head Duel."""
+def render_optimizer_workspace(
+    is_light: bool,
+    raw_guide: str,
+    raw_pam: str,
+    fasta_path: str = "",
+    nuclease_id: str = "sp_cas9",
+    max_mismatches: int = 4,
+    include_bulges: bool = False,
+) -> None:
+    """Renders Workspace 3: Auto-Repair, Clickable Mutation Scratchpad, Duel & Batch Guide Screener."""
     pt = get_plotly_theme(is_light)
 
-    sub_repair, sub_scratch, sub_duel = st.tabs([
+    sub_repair, sub_scratch, sub_duel, sub_batch = st.tabs([
         "✨ Autonomous Guide Auto-Repair",
         "🔬 Clickable Mutation Scratchpad",
         "⚔️ Head-to-Head Multi-Guide Duel",
+        "🏆 Batch Guide Screener",
     ])
 
     # ---------------- SUBTAB 1: AUTONOMOUS GUIDE AUTO-REPAIR ----------------
@@ -322,3 +333,154 @@ def render_optimizer_workspace(is_light: bool, raw_guide: str, raw_pam: str) -> 
             st.success(f"🏆 **Recommended Lead Candidate:** **{winner}** based on {reason}")
         else:
             st.warning("Please ensure both Guide A and Guide B are exactly 20 nucleotides.")
+
+    # ---------------- SUBTAB 4: BATCH GUIDE SCREENER ----------------
+    with sub_batch:
+        st.subheader("🏆 Batch Multi-Guide Genome Screener & Pareto Ranker")
+        st.caption(
+            "Screen multiple candidate sgRNAs simultaneously against the active genomic FASTA to rank "
+            "Doench '16 on-target potency against whole-genome off-target specificity."
+        )
+
+        m_cur = st.session_state.get("metrics") or {}
+        active_fasta = fasta_path or m_cur.get("fasta_target_path", "")
+        seed_guides = [raw_guide]
+        try:
+            rep_dossier = repair_and_optimize_guide(raw_guide[:20].ljust(20, "A"), raw_pam[:3])
+            for cand in rep_dossier.repaired_candidates:
+                if cand.guide_sequence not in seed_guides:
+                    seed_guides.append(cand.guide_sequence)
+        except Exception:
+            pass
+        for fallback_g in ("CTAACAGTTGCTTTTATCAC", "TCTTGTTTTCGCTGCAGAAA", "GGTGATTTTGGTCTAGCTAC"):
+            if len(seed_guides) < 5 and fallback_g not in seed_guides:
+                seed_guides.append(fallback_g)
+
+        if "batch_guides_text" not in st.session_state:
+            st.session_state.batch_guides_text = "\n".join(seed_guides)
+
+        b_c1, b_c2 = st.columns([2.5, 1])
+        with b_c1:
+            batch_input = st.text_area(
+                "Candidate Guide Spacers (one per line)",
+                height=140,
+                key="batch_guides_text",
+            )
+        with b_c2:
+            st.write("")
+            if st.button("🔄 Reset to Lead Pool", width="stretch", key="reset_batch_pool_btn"):
+                st.session_state.batch_guides_text = "\n".join(seed_guides)
+                st.rerun()
+            run_batch_btn = st.button(
+                "🚀 Screen & Rank All Guides",
+                type="primary",
+                width="stretch",
+                key="run_batch_screen_btn",
+            )
+
+        if run_batch_btn:
+            guide_list = [ln.strip().upper() for ln in batch_input.splitlines() if ln.strip()]
+            if not guide_list:
+                st.warning("Enter at least one candidate guide spacer.")
+            else:
+                with st.spinner(f"Screening {len(guide_list)} candidate guide(s) across genome..."):
+                    if active_fasta:
+                        report = screen_guides_batch(
+                            guides=guide_list,
+                            fasta_path=active_fasta,
+                            pam_motif=raw_pam,
+                            max_mismatches=max_mismatches,
+                            nuclease_id=nuclease_id,
+                            include_bulges=include_bulges,
+                            custom_annotation_index=st.session_state.get("custom_annotation_index"),
+                            coord_offset=int(m_cur.get("coord_offset", 0)),
+                        )
+                    else:
+                        fallback_seq = "".join(f"ACGT{g}AGGTTAC" for g in guide_list)
+                        report = screen_guides_batch(
+                            guides=guide_list,
+                            sequence=fallback_seq,
+                            pam_motif=raw_pam,
+                            max_mismatches=max_mismatches,
+                            nuclease_id=nuclease_id,
+                            include_bulges=include_bulges,
+                        )
+                    st.session_state.batch_screen_report = report
+
+        batch_rep = st.session_state.get("batch_screen_report")
+        if batch_rep is not None:
+            st.info(f"**Batch Summary:** {batch_rep.executive_summary}")
+            if batch_rep.rejected_guides:
+                st.warning(
+                    "Skipped invalid guide(s): "
+                    + "; ".join(f"`{k}` ({v})" for k, v in batch_rep.rejected_guides.items())
+                )
+
+            if batch_rep.results:
+                top_g = batch_rep.top_lead
+                if top_g:
+                    tc1, tc2, tc3, tc4 = st.columns(4)
+                    with tc1:
+                        st.metric("🥇 Top Lead Guide", top_g.guide_seq[:10] + "…", delta=f"Rank #{top_g.rank}")
+                    with tc2:
+                        st.metric("Composite Lead Score", f"{top_g.composite_lead_score}/100", delta=top_g.clinical_verdict[:22])
+                    with tc3:
+                        st.metric("Genome Specificity", f"{top_g.genome_specificity_index}/100", delta=f"{top_g.high_risk_off_targets} High Risk")
+                    with tc4:
+                        st.metric("On-Target (Doench '16)", f"{top_g.on_target_score}/100", delta=top_g.on_target_tier)
+
+                bdf = pd.DataFrame([
+                    {
+                        "Rank": r.rank,
+                        "Guide_Seq": r.guide_seq,
+                        "Composite_Score": r.composite_lead_score,
+                        "Specificity_Index": r.genome_specificity_index,
+                        "On_Target_Score": r.on_target_score,
+                        "GC_Pct": r.gc_pct,
+                        "Total_Off_Targets": r.total_off_targets,
+                        "High_Risk_Off": r.high_risk_off_targets,
+                        "Exonic_Off": r.exonic_off_targets,
+                        "Clinical_Verdict": r.clinical_verdict,
+                    }
+                    for r in batch_rep.results
+                ])
+
+                fig_pareto = px.scatter(
+                    bdf,
+                    x="On_Target_Score",
+                    y="Specificity_Index",
+                    size="Composite_Score",
+                    color="Clinical_Verdict",
+                    hover_data=["Guide_Seq", "Total_Off_Targets", "High_Risk_Off", "Exonic_Off"],
+                    text="Rank",
+                    labels={
+                        "On_Target_Score": "On-Target Cleavage Score (Doench '16)",
+                        "Specificity_Index": "Genome Specificity Index (0–100)",
+                    },
+                    title="Efficacy vs. Whole-Genome Specificity Pareto Frontier",
+                    template=pt["template"],
+                    height=330,
+                )
+                fig_pareto.update_traces(textposition="top center")
+                fig_pareto.update_layout(
+                    paper_bgcolor=pt["paper_bgcolor"],
+                    plot_bgcolor=pt["plot_bgcolor"],
+                    font=dict(color=pt["font_color"]),
+                    xaxis=dict(range=[0, 105], gridcolor=pt["grid_color"]),
+                    yaxis=dict(range=[0, 105], gridcolor=pt["grid_color"]),
+                )
+                st.plotly_chart(fig_pareto, width="stretch")
+
+                st.dataframe(bdf, width="stretch", hide_index=True)
+
+                if top_g and st.button(
+                    f"🚀 Adopt #1 Lead ({top_g.guide_seq}) & Rescan",
+                    type="primary",
+                    key="adopt_batch_top_lead_btn",
+                ):
+                    st.session_state.active_guide = top_g.guide_seq
+                    st.session_state.active_pam = top_g.pam_motif
+                    st.session_state.selected_disease_name = f"{st.session_state.selected_disease_name} (Batch Lead)"
+                    st.session_state.trigger_scan = True
+                    st.toast(f"Adopted batch lead {top_g.guide_seq}!", icon="🏆")
+                    st.rerun()

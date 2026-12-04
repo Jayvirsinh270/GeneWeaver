@@ -1,0 +1,166 @@
+"""
+Unit Tests for Context-Aware PCR Primers, PDF XML Escaping, CLI Subcommands, and TUI CSV Export.
+"""
+
+import argparse
+import csv
+import json
+from pathlib import Path
+import pandas as pd
+
+from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
+from geneweaver.cli import cmd_scan, cmd_search_gene
+from geneweaver.tui.app import GeneWeaverApp
+from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
+
+
+def test_extract_flanking_and_context_aware_primers(tmp_path: Path):
+    up_dna = "ACGTACGTACGTGCATGCTAGCTAGCATCGATCGATCGATCGATCGATCGATCGATCGATCGATCG"
+    target = "GAGTCCGAGCAGAAGAAGAATGG"
+    down_dna = "TTGCAACGTACGTACGATCGATCGTAGCTAGCTAGCATCGATCGATCGATCGATCGATCGATCGAT"
+    fasta = tmp_path / "locus.fa"
+    fasta.write_text(f">chr11\n{up_dna}{target}{down_dna}\n", encoding="utf-8")
+
+    cut_pos = 5_000_000 + len(up_dna)
+    up_ext, down_ext = extract_flanking_from_fasta(
+        fasta_path=str(fasta),
+        chrom_name="chr11",
+        cut_pos=cut_pos,
+        flank_bp=60,
+        locus_len=len(target),
+        coord_offset=5_000_000,
+    )
+    assert len(up_ext) >= 30
+    assert len(down_ext) >= 30
+
+    pset = design_validation_primers(
+        chrom="chr11",
+        cut_pos=cut_pos,
+        locus_seq_23bp=target,
+        flanking_upstream=up_ext,
+        flanking_downstream=down_ext,
+    )
+    assert pset.flanking_source == "Genomic FASTA"
+    assert len(pset.forward_primer) == 20
+    assert len(pset.reverse_primer) == 20
+    assert pset.tm_delta_c >= 0.0
+    assert pset.self_dimer_risk in ("LOW", "MODERATE", "HIGH")
+    assert pset.primer_quality_tier in ("CLINICAL_GRADE", "STANDARD", "OPTIMIZE")
+    assert pset.amplicon_length_bp >= len(target) + 40
+
+
+def test_synthetic_primer_fallback_qc_fields():
+    pset = design_validation_primers("chr7", 142509211, "GAGTCCGAGCAGAAGAAGAATGG")
+    assert pset.flanking_source == "Synthetic Locus"
+    assert isinstance(pset.forward_gc_clamp, bool)
+    assert isinstance(pset.reverse_gc_clamp, bool)
+    assert pset.tm_delta_c == round(abs(pset.forward_tm - pset.reverse_tm), 1)
+
+
+def test_pdf_dossier_escapes_xml_special_chars():
+    metrics = {
+        "disease_name": "Sickle Cell & <Beta-Thalassemia>",
+        "guide_used": "GAGTCCGAGCAGAAGAAGAA",
+        "pam_used": "NGG",
+        "nuclease_name": "SpCas9 & HiFi",
+        "backend_name": "Vectorized SIMD Engine",
+        "on_target_score": 84.5,
+        "on_target_tier": "OPTIMAL",
+        "total_bp": 100000,
+        "throughput_mbp": 25.4,
+        "elapsed": 0.004,
+        "total_candidates": 1,
+        "plus_strand_count": 1,
+        "minus_strand_count": 0,
+        "bulge_hits_count": 0,
+        "high_risk_count": 1,
+        "exonic_hits_count": 1,
+        "cancer_hallmark_hits_count": 0,
+        "delivery_modality": "LNP & RNP",
+        "cell_type": "HSC <Primary>",
+        "fda_feasibility": 88.0,
+        "feasibility_tier": "HIGH_FEASIBILITY",
+    }
+    df_hits = pd.DataFrame([{
+        "Chromosome": "chr11",
+        "Position": 5227000,
+        "Strand": "(+)",
+        "Bulge_Type": "NONE",
+        "Mismatches": 0,
+        "Hsu_Score": 1.0,
+        "CFD_Score": 1.0,
+        "Risk_Tier": "HIGH_RISK",
+        "Gene_Symbol": "HBB & BCL11A",
+        "Genomic_Feature": "Exon (Coding)",
+        "Sequence": "GAGTCCGAGCAGAAGAAGAATGG",
+    }])
+    pdf_bytes = generate_clinical_pdf_dossier(metrics, df_hits)
+    assert pdf_bytes.startswith(b"%PDF")
+    assert len(pdf_bytes) > 1000
+
+
+def test_cli_scan_exports_csv_json_bed(tmp_path: Path):
+    guide = "GAGTCCGAGCAGAAGAAGAA"
+    fasta = tmp_path / "cli_test.fa"
+    fasta.write_text(f">chr1\n{'ACGT' * 15}{guide}AGG{'TGCA' * 15}\n", encoding="utf-8")
+
+    for ext in ("csv", "json", "bed"):
+        out_file = tmp_path / f"hits.{ext}"
+        args = argparse.Namespace(
+            fasta=str(fasta),
+            guide=guide,
+            pam="NGG",
+            nuclease="sp_cas9",
+            mismatches=2,
+            min_score=0.01,
+            include_bulges=False,
+            no_reverse_strand=False,
+            chunk_size=50_000,
+            output=str(out_file),
+            tui=False,
+            web=False,
+        )
+        cmd_scan(args)
+        assert out_file.exists()
+
+    json_rows = json.loads((tmp_path / "hits.json").read_text(encoding="utf-8"))
+    assert len(json_rows) >= 1
+    assert json_rows[0]["mismatches"] == 0
+
+    bed_lines = (tmp_path / "hits.bed").read_text(encoding="utf-8").splitlines()
+    assert len(bed_lines) >= 2
+    assert bed_lines[1].startswith("chr1\t")
+
+    with open(tmp_path / "hits.csv", "r", encoding="utf-8") as fh:
+        csv_rows = list(csv.DictReader(fh))
+    assert len(csv_rows) >= 1
+
+
+def test_cli_search_gene(capsys):
+    args = argparse.Namespace(
+        query="HBB",
+        nuclease="sp_cas9",
+        species="homo_sapiens",
+        live=False,
+        top=2,
+    )
+    cmd_search_gene(args)
+    captured = capsys.readouterr()
+    assert "HBB" in captured.out
+
+
+def test_tui_export_candidates_csv(tmp_path: Path):
+    out_csv = tmp_path / "tui_export.csv"
+    app = GeneWeaverApp(target_guide="GAGTCCGAGCAGAAGAAGAA", export_path=str(out_csv))
+    from geneweaver.baseline.cpu_aligner import OffTargetHit
+
+    app.candidates = [
+        OffTargetHit("chr7", 142509211, "(+)", 1, "GAGTCCGAGCAGTAGAAGAAGGG", 0.842, "HIGH_RISK"),
+    ]
+    written = app.export_candidates_csv()
+    assert Path(written).exists()
+    with open(written, "r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 1
+    assert rows[0]["Chromosome"] == "chr7"
+    assert rows[0]["Position"] == "142509211"

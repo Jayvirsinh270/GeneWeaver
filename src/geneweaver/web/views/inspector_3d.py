@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from geneweaver.biology.primer import design_validation_primers
+from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
 from geneweaver.web.structure_viewer import generate_3dmol_html
 
 
@@ -204,19 +204,50 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
 
         with st.expander("🔬 **Wet-Lab Experimental Validation: Automated PCR Primer Designer**", expanded=True):
             st.caption("Matched PCR primer pair to amplify this specific genomic locus for T7E1 cleavage assay or deep NGS amplicon sequencing:")
-            primer_set = design_validation_primers(row["Chromosome"], row["Position"], row["Sequence"])
+            m_cur = st.session_state.get("metrics") or {}
+            up_flank, down_flank = extract_flanking_from_fasta(
+                fasta_path=m_cur.get("fasta_target_path", ""),
+                chrom_name=str(row["Chromosome"]),
+                cut_pos=int(row["Position"]),
+                locus_len=len(str(row["Sequence"])),
+                coord_offset=int(m_cur.get("coord_offset", 0)),
+            )
+            primer_set = design_validation_primers(
+                row["Chromosome"],
+                int(row["Position"]),
+                row["Sequence"],
+                flanking_upstream=up_flank,
+                flanking_downstream=down_flank,
+            )
 
             pcol1, pcol2 = st.columns(2)
             with pcol1:
-                st.markdown(f"**Forward Primer (5' → 3'):**")
+                st.markdown("**Forward Primer (5' → 3'):**")
                 st.code(primer_set.forward_primer, language="text")
-                st.caption(f"Tm: `{primer_set.forward_tm}°C` · GC: `{primer_set.forward_gc}%` · Length: `20 nt`")
+                st.caption(
+                    f"Tm: `{primer_set.forward_tm}°C` · GC: `{primer_set.forward_gc}%` · "
+                    f"3' Clamp: `{'✓' if primer_set.forward_gc_clamp else 'Weak'}`"
+                )
             with pcol2:
-                st.markdown(f"**Reverse Primer (5' → 3'):**")
+                st.markdown("**Reverse Primer (5' → 3'):**")
                 st.code(primer_set.reverse_primer, language="text")
-                st.caption(f"Tm: `{primer_set.reverse_tm}°C` · GC: `{primer_set.reverse_gc}%` · Length: `20 nt`")
+                st.caption(
+                    f"Tm: `{primer_set.reverse_tm}°C` · GC: `{primer_set.reverse_gc}%` · "
+                    f"3' Clamp: `{'✓' if primer_set.reverse_gc_clamp else 'Weak'}`"
+                )
 
-            st.markdown(f"**Expected PCR Amplicon Size:** `{primer_set.amplicon_length_bp} bp` spanning the cut coordinate.")
+            st.markdown(
+                f"""
+                <div class="qc-pill-row">
+                    <span class="qc-pill">🧬 Source: <strong>{primer_set.flanking_source}</strong></span>
+                    <span class="qc-pill">📏 Amplicon: <strong>{primer_set.amplicon_length_bp} bp</strong></span>
+                    <span class="qc-pill">🌡️ Tm Δ: <strong>{primer_set.tm_delta_c}°C</strong></span>
+                    <span class="qc-pill">🔗 Dimer Risk: <strong>{primer_set.self_dimer_risk}</strong></span>
+                    <span class="qc-pill">🏅 QC Tier: <strong>{primer_set.primer_quality_tier}</strong></span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
             st.markdown("**Thermal Cycling Conditions (Standard Q5 / Phusion Polymerase):**")
             pcr_df = pd.DataFrame(list(primer_set.pcr_protocol.items()), columns=["Step", "Condition"])
             st.table(pcr_df)

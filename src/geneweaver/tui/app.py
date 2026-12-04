@@ -5,16 +5,16 @@ Displays real-time NVML GPU hardware dials, chunking progress, and color-coded D
 """
 
 import asyncio
+import csv
 from typing import List, Optional
 from textual.app import App, ComposeResult
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Horizontal, Vertical
 from textual.widgets import Header, Footer, ProgressBar, DataTable, Static, Label
 from textual.reactive import reactive
 from rich.text import Text
 from rich.panel import Panel
-from rich.table import Table
 
-from geneweaver.tui.telemetry import HardwareMonitor, GpuDeviceStats
+from geneweaver.tui.telemetry import HardwareMonitor
 from geneweaver.baseline.cpu_aligner import OffTargetHit
 
 
@@ -44,9 +44,9 @@ class GpuTelemetryCard(Static):
         text.append(f"{self.gpu_name}{sim_tag}\n", style="white")
         text.append(f"Core Utilization: [{bar}] ", style="dim")
         text.append(f"{self.gpu_util:5.1f}% ", style="bold yellow")
-        text.append(f"| Temp: ", style="dim")
+        text.append("| Temp: ", style="dim")
         text.append(f"{self.temp_c}°C ", style="bold red")
-        text.append(f"| VRAM: ", style="dim")
+        text.append("| VRAM: ", style="dim")
         text.append(f"{self.vram_used_gb:.1f}/{self.vram_total_gb:.1f} GB ({self.vram_percent:.1f}%)", style="bold green")
         return text
 
@@ -59,30 +59,35 @@ class AlignmentVisualizer(Static):
 
     def render(self) -> Panel:
         if not self.selected_hit:
-            return Panel("[dim]Select an off-target candidate row from the table above to inspect mutations.[/dim]", title="DNA Mismatch Inspector", border_style="cyan")
+            return Panel(
+                "[dim]Select an off-target candidate row from the table above to inspect mutations.[/dim]",
+                title="DNA Mismatch Inspector",
+                border_style="cyan",
+            )
 
         hit = self.selected_hit
         seq = hit.sequence
         guide = self.target_guide
+        g_len = len(guide)
+        pam_len = len(self.pam_motif)
 
-        # Format visual alignment
         t_text = Text("Target (5'-3'):  ", style="bold cyan")
         for b in guide:
             t_text.append(f"{b} ", style="bold cyan")
         t_text.append(" [ ", style="dim")
-        t_text.append(f"{self.pam_motif[0]} {self.pam_motif[1]} {self.pam_motif[2]}", style="bold green")
+        t_text.append(" ".join(self.pam_motif), style="bold green")
         t_text.append(" ]", style="dim")
 
         m_text = Text("Match Status:    ", style="dim")
-        for i in range(20):
+        for i in range(g_len):
             if i < len(seq) and seq[i] == guide[i]:
                 m_text.append("| ", style="cyan")
             else:
                 m_text.append("X ", style="bold red")
-        m_text.append("   | | |", style="dim green")
+        m_text.append("   " + " ".join("|" for _ in range(pam_len)), style="dim green")
 
         l_text = Text("Locus Hit:       ", style="bold white")
-        for i in range(20):
+        for i in range(g_len):
             if i < len(seq):
                 base = seq[i]
                 if base == guide[i]:
@@ -93,11 +98,16 @@ class AlignmentVisualizer(Static):
             else:
                 l_text.append("? ")
         l_text.append(" [ ", style="dim")
-        pam_str = seq[20:23] if len(seq) >= 23 else "AGG"
-        l_text.append(f"{pam_str[0]} {pam_str[1]} {pam_str[2]}", style="bold green")
+        pam_str = seq[g_len:g_len + pam_len] if len(seq) >= g_len + pam_len else self.pam_motif
+        l_text.append(" ".join(pam_str), style="bold green")
         l_text.append(" ]", style="dim")
 
-        coord_info = Text(f"\nLocus: {hit.chrom_name}:{hit.global_pos:,} {hit.strand} | Mismatches: {hit.mismatches} | Hsu-Zhang Score: {hit.hsu_score:.4f} ({hit.risk_tier})", style="bold yellow")
+        bulge_tag = f" | Bulge: {hit.bulge_type}" if hit.bulge_type != "NONE" else ""
+        coord_info = Text(
+            f"\nLocus: {hit.chrom_name}:{hit.global_pos:,} {hit.strand} | "
+            f"Mismatches: {hit.mismatches}{bulge_tag} | Hsu-Zhang Score: {hit.hsu_score:.4f} ({hit.risk_tier})",
+            style="bold yellow",
+        )
 
         combined = Text()
         combined.append(t_text)
@@ -158,10 +168,17 @@ class GeneWeaverApp(App):
     total_bp = reactive(1_000_000)
     is_paused = reactive(False)
 
-    def __init__(self, target_guide: str = "GAGTCCGAGCAGAAGAAGAA", pam_motif: str = "NGG", **kwargs):
+    def __init__(
+        self,
+        target_guide: str = "GAGTCCGAGCAGAAGAAGAA",
+        pam_motif: str = "NGG",
+        export_path: str = "geneweaver_export.csv",
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.target_guide = target_guide
         self.pam_motif = pam_motif
+        self.export_path = export_path
         self.monitor = HardwareMonitor(device_ids=[0, 1])
         self.candidates: List[OffTargetHit] = []
 
@@ -185,32 +202,32 @@ class GeneWeaverApp(App):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Locus Coordinate", "Strand", "Mismatches", "Hsu-Zhang Score", "Risk Tier", "23-bp Sequence")
+        table.add_columns("Locus Coordinate", "Strand", "Bulge", "Mismatches", "Hsu-Zhang Score", "Risk Tier", "Sequence")
         table.cursor_type = "row"
 
-        # Populate sample candidates for instant interactive verification
         sample_hits = [
             OffTargetHit("chr7", 142509211, "(+)", 1, "GAGTCCGAGCAGTAGAAGAAGGG", 0.842, "HIGH_RISK"),
             OffTargetHit("chr3", 84112904, "(-)", 2, "AAGTCCGAGCAGTAGAAGAATGG", 0.485, "MODERATE_RISK"),
             OffTargetHit("chr11", 2410512, "(+)", 2, "GAGTCCGAGCAGTAGAAGATGGG", 0.391, "MODERATE_RISK"),
-            OffTargetHit("chrX", 49182340, "(+)", 3, "TAGTCCGAGCAGTAGAAGAAAGG", 0.114, "LOW_RISK")
+            OffTargetHit("chrX", 49182340, "(+)", 3, "TAGTCCGAGCAGTAGAAGAAAGG", 0.114, "LOW_RISK"),
         ]
         self.candidates = sample_hits
         for h in sample_hits:
             table.add_row(
                 f"{h.chrom_name}:{h.global_pos:,}",
                 h.strand,
+                h.bulge_type,
                 str(h.mismatches),
                 f"{h.hsu_score:.4f}",
                 h.risk_tier,
-                h.sequence
+                h.sequence,
             )
 
-        # Set default selection
         inspector = self.query_one(AlignmentVisualizer)
+        inspector.target_guide = self.target_guide
+        inspector.pam_motif = self.pam_motif
         inspector.selected_hit = sample_hits[0]
 
-        # Launch background telemetry polling loop
         self.run_worker(self._telemetry_worker, thread=True)
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -244,7 +261,7 @@ class GeneWeaverApp(App):
                 card1.temp_c = s1.temperature_c
                 card1.is_simulated = s1.is_simulated
 
-            await asyncio.sleep(0.15)  # ~7 Hz update rate
+            await asyncio.sleep(0.15)
 
     def action_toggle_pause(self) -> None:
         self.is_paused = not self.is_paused
@@ -254,5 +271,22 @@ class GeneWeaverApp(App):
         else:
             label.update("[bold white]Whole-Genome Alignment Progress [RUNNING][/bold white]")
 
+    def export_candidates_csv(self, output_path: Optional[str] = None) -> str:
+        """Writes current candidate hits to CSV and returns the written file path."""
+        target = output_path or self.export_path
+        with open(target, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["Chromosome", "Position", "Strand", "Bulge_Type", "Mismatches", "Hsu_Score", "Risk_Tier", "Sequence"])
+            for h in self.candidates:
+                writer.writerow([
+                    h.chrom_name, h.global_pos, h.strand, h.bulge_type,
+                    h.mismatches, round(h.hsu_score, 4), h.risk_tier, h.sequence,
+                ])
+        return target
+
     def action_export_csv(self) -> None:
-        self.notify("Exported candidate off-target hits to 'geneweaver_export.csv'!", title="Export Completed")
+        written = self.export_candidates_csv()
+        self.notify(
+            f"Exported {len(self.candidates)} candidate off-target hit(s) to '{written}'!",
+            title="Export Completed",
+        )

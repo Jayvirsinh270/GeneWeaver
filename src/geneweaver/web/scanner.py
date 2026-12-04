@@ -13,13 +13,11 @@ import streamlit as st
 from geneweaver.exceptions import InvalidGuideError, InvalidPamError, FastaParseError
 from geneweaver.parser.validator import validate_and_clean_guide, validate_and_clean_pam, validate_fasta_file
 from geneweaver.parser.fasta_streamer import FastaStreamer
-from geneweaver.baseline.cpu_aligner import _find_best_1nt_bulge
-from geneweaver.biology.cfd import calculate_cfd_score
+from geneweaver.biology.cfd import extract_guide_and_pam_for_cfd, score_hit_cfd
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus, GenomicAnnotationIndex
 from geneweaver.biology.delivery_sim import simulate_in_vivo_delivery
 from geneweaver.biology.nucleases import (
-    apply_nuclease_fidelity,
     evaluate_nuclease_compatibility,
     NucleaseProfile,
 )
@@ -32,35 +30,6 @@ RESULT_COLUMNS = [
     "Gene_Symbol", "Genomic_Feature", "Clinical_Consequence",
     "Annotation_Source", "Is_Cancer_Hallmark", "Gene_Description", "Sequence"
 ]
-
-
-def extract_guide_and_pam_for_cfd(
-    hit_sequence: str,
-    target_guide: str,
-    pam_len: int,
-    pam_orientation: str,
-    bulge_type: str,
-) -> Tuple[str, str]:
-    """Extracts equal-length aligned guide sequence and PAM for CFD scoring (handles bulges)."""
-    req_len = len(target_guide)
-    if bulge_type == "NONE":
-        if pam_orientation == "5_PRIME":
-            return hit_sequence[pam_len:pam_len + req_len], hit_sequence[:pam_len]
-        return hit_sequence[:req_len], (
-            hit_sequence[req_len:req_len + pam_len] if len(hit_sequence) >= req_len + pam_len else "NGG"
-        )
-
-    if pam_orientation == "5_PRIME":
-        cand_pam = hit_sequence[:pam_len]
-        raw_guide = hit_sequence[pam_len:]
-    else:
-        cand_pam = hit_sequence[-pam_len:]
-        raw_guide = hit_sequence[:-pam_len]
-
-    _, aligned_seq = _find_best_1nt_bulge(target_guide, raw_guide, bulge_type, max_mismatches=6)
-    if not aligned_seq:
-        aligned_seq = (raw_guide + "A" * req_len)[:req_len]
-    return aligned_seq, cand_pam
 
 
 def build_scan_signature(
@@ -164,13 +133,15 @@ def execute_alignment_scan(
     scored_records = []
     pam_len = len(clean_pam)
     for hit in raw_hits:
-        cand_guide, cand_pam = extract_guide_and_pam_for_cfd(
-            hit.sequence, clean_guide, pam_len, curr_nuc.pam_orientation, hit.bulge_type
+        cfd = score_hit_cfd(
+            target_guide=clean_guide,
+            hit_sequence=hit.sequence,
+            pam_len=pam_len,
+            mismatches=hit.mismatches,
+            nuclease_id=curr_nuc.id,
+            pam_orientation=curr_nuc.pam_orientation,
+            bulge_type=hit.bulge_type,
         )
-        raw_cfd = calculate_cfd_score(clean_guide, cand_guide, pam=cand_pam, nuclease_id=curr_nuc.id)
-        if hit.bulge_type != "NONE":
-            raw_cfd *= 0.45
-        cfd = apply_nuclease_fidelity(raw_cfd, hit.mismatches, curr_nuc.id, hit.bulge_type)
 
         if hit.hsu_score >= min_score or cfd >= min_score:
             real_pos = hit.global_pos + int(coord_offset)
@@ -246,6 +217,7 @@ def execute_alignment_scan(
         "pam_used": clean_pam,
         "disease_name": disease_name,
         "fasta_target_path": fasta_target_path,
+        "coord_offset": int(coord_offset),
         "max_mismatches": max_mismatches,
         "timestamp": time.strftime("%H:%M:%S"),
     }

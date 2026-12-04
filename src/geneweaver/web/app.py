@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.abspath("src"))
 
 import streamlit as st
 
+from geneweaver import __version__
 from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
 from geneweaver.biology.annotator import parse_annotation_file
 from geneweaver.biology.ensembl_client import SUPPORTED_SPECIES
@@ -508,7 +509,7 @@ st.markdown(
                     <span class="status-pill-pulse" aria-hidden="true"></span>
                     {engine_pill_txt}
                 </span>
-                <span class="status-pill status-pill-indigo">v2.4 Bidirectional</span>
+                <span class="status-pill status-pill-indigo">v{__version__} Bidirectional</span>
                 <span class="status-pill">{'🌱 Beginner Mode' if is_simple else '🔬 Expert Mode'}</span>
             </div>
         </div>
@@ -651,7 +652,15 @@ if active_ws == WORKSPACES[0]:
 elif active_ws == WORKSPACES[1]:
     render_inspector_3d_workspace(is_simple=is_simple, is_light=is_light)
 elif active_ws == WORKSPACES[2]:
-    render_optimizer_workspace(is_light=is_light, raw_guide=raw_guide, raw_pam=raw_pam)
+    render_optimizer_workspace(
+        is_light=is_light,
+        raw_guide=raw_guide,
+        raw_pam=raw_pam,
+        fasta_path=fasta_target_path,
+        nuclease_id=curr_nuc.id,
+        max_mismatches=max_mismatches,
+        include_bulges=include_bulges,
+    )
 elif active_ws == WORKSPACES[3]:
     render_base_prime_workspace(raw_guide=raw_guide)
 elif active_ws == WORKSPACES[4]:

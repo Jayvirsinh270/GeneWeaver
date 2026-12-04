@@ -112,3 +112,24 @@ def test_theme_aware_visual_components():
     ])]
     gel_light = build_virtual_gel_plot(lanes, theme="light")
     assert gel_light.layout.paper_bgcolor != "#0A0E17"
+
+
+def test_batch_guide_screener_and_dark_safety_render():
+    at = AppTest.from_file(APP_PATH, default_timeout=20)
+    at.run()
+
+    # Verify Safety Scan renders cleanly in Dark mode as well
+    at.segmented_control(key="theme_seg").set_value("🌙 Dark").run()
+    assert not at.exception
+
+    # Switch to Optimizer workspace and run the new Batch Guide Screener
+    at.segmented_control(key="workspace_nav").set_value("✨ Optimizer").run()
+    assert not at.exception
+
+    at.button(key="run_batch_screen_btn").click().run()
+    assert not at.exception
+    report = at.session_state["batch_screen_report"]
+    assert report is not None
+    assert len(report.results) >= 2
+    assert report.top_lead is not None
+

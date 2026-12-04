@@ -46,8 +46,12 @@ def render_safety_scan_workspace(
                 )
             else:
                 if is_simple:
-                    high_count = sum(1 for _, r in df.iterrows() if r["Risk_Tier"] == "HIGH_RISK")
-                    cancer_hits = sum(1 for _, r in df.iterrows() if r.get("Is_Cancer_Hallmark", False))
+                    high_count = int((df["Risk_Tier"] == "HIGH_RISK").sum())
+                    cancer_hits = (
+                        int(df["Is_Cancer_Hallmark"].fillna(False).astype(bool).sum())
+                        if "Is_Cancer_Hallmark" in df.columns
+                        else 0
+                    )
 
                     if high_count > 0:
                         alert_extra = (
@@ -202,6 +206,64 @@ def render_safety_scan_workspace(
                         )
                         st.plotly_chart(fig_feat, width="stretch")
 
+                    st.subheader("📐 Mismatch Distance & Strand Architecture")
+                    dist_col1, dist_col2 = st.columns(2)
+                    with dist_col1:
+                        mm_strand_df = (
+                            df.groupby(["Mismatches", "Strand"], as_index=False)
+                            .size()
+                            .rename(columns={"size": "Site_Count"})
+                        )
+                        fig_mm = px.bar(
+                            mm_strand_df,
+                            x="Mismatches",
+                            y="Site_Count",
+                            color="Strand",
+                            barmode="group",
+                            color_discrete_map={"(+)": "#4F46E5", "(-)": "#0D9488"},
+                            labels={"Mismatches": "Mismatch Distance (bp)", "Site_Count": "Candidate Loci"},
+                            title="Candidate Sites by Mismatch Count & Strand",
+                            template=pt["template"],
+                            height=300,
+                        )
+                        fig_mm.update_layout(
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                            xaxis=dict(dtick=1, gridcolor=pt["grid_color"]),
+                            yaxis=dict(gridcolor=pt["grid_color"]),
+                        )
+                        st.plotly_chart(fig_mm, width="stretch")
+
+                    with dist_col2:
+                        fig_conc = px.scatter(
+                            df,
+                            x="Hsu_Score",
+                            y="CFD_Score",
+                            color="Risk_Tier",
+                            symbol="Strand" if "Strand" in df.columns else None,
+                            color_discrete_map={
+                                "HIGH_RISK": "#E11D48",
+                                "MODERATE_RISK": "#D97706",
+                                "LOW_RISK": "#4F46E5",
+                                "BENIGN": "#64748B",
+                            },
+                            hover_data=["Chromosome", "Position", "Gene_Symbol", "Bulge_Type"],
+                            labels={"Hsu_Score": "Hsu-Zhang Score", "CFD_Score": "Doench CFD Score"},
+                            title="Hsu-Zhang vs. CFD Scoring Concordance",
+                            template=pt["template"],
+                            height=300,
+                        )
+                        fig_conc.update_traces(marker=dict(size=9, line=dict(width=1, color="#FFFFFF")))
+                        fig_conc.update_layout(
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                            xaxis=dict(range=[-0.03, 1.05], gridcolor=pt["grid_color"]),
+                            yaxis=dict(range=[-0.03, 1.05], gridcolor=pt["grid_color"]),
+                        )
+                        st.plotly_chart(fig_conc, width="stretch")
+
                     st.subheader("🎯 Guide On-Target Efficacy (Doench et al. Rule Set 2 Model)")
                     ot1, ot2, ot3 = st.columns([1, 1, 2])
                     with ot1:
@@ -221,7 +283,11 @@ def render_safety_scan_workspace(
                             st.caption("⚠️ " + " | ".join(m["on_target_penalties"]))
 
                     st.subheader("🚨 Priority Action: Highest Cleavage Risk Sites")
-                    high_risks = df[df["Hsu_Score"] >= 0.10].sort_values(by="Hsu_Score", ascending=False).head(4)
+                    high_risks = (
+                        df[(df["Hsu_Score"] >= 0.10) | (df["CFD_Score"] >= 0.10)]
+                        .sort_values(by=["Hsu_Score", "CFD_Score"], ascending=False)
+                        .head(4)
+                    )
                     if len(high_risks) > 0:
                         for _, r in high_risks.iterrows():
                             risk_badge = "🔴 High Risk" if r["Hsu_Score"] >= 0.50 else "🟡 Moderate Risk"
@@ -380,13 +446,28 @@ def render_safety_scan_workspace(
                         | filtered_df["Position"].astype(str).str.contains(search_query)
                     ]
 
-                plus_n = sum(1 for _, r in filtered_df.iterrows() if r.get("Strand") == "(+)")
-                minus_n = sum(1 for _, r in filtered_df.iterrows() if r.get("Strand") == "(-)")
-                bulge_n = sum(1 for _, r in filtered_df.iterrows() if r.get("Bulge_Type", "NONE") != "NONE")
-                st.caption(
-                    f"Showing **{len(filtered_df):,}** of **{len(df):,}** candidate sites · "
-                    f"Sense `(+)` **{plus_n}** · Antisense `(-)` **{minus_n}** · Bulges **{bulge_n}**"
+                plus_n = int((filtered_df["Strand"] == "(+)").sum()) if "Strand" in filtered_df.columns else 0
+                minus_n = int((filtered_df["Strand"] == "(-)").sum()) if "Strand" in filtered_df.columns else 0
+                bulge_n = (
+                    int((filtered_df["Bulge_Type"].fillna("NONE") != "NONE").sum())
+                    if "Bulge_Type" in filtered_df.columns
+                    else 0
                 )
+                cap_c1, cap_c2 = st.columns([3, 1])
+                with cap_c1:
+                    st.caption(
+                        f"Showing **{len(filtered_df):,}** of **{len(df):,}** candidate sites · "
+                        f"Sense `(+)` **{plus_n}** · Antisense `(-)` **{minus_n}** · Bulges **{bulge_n}**"
+                    )
+                with cap_c2:
+                    st.download_button(
+                        label="📥 Export Filtered CSV",
+                        data=filtered_df.to_csv(index=False),
+                        file_name=f"geneweaver_filtered_{st.session_state.metrics.get('guide_used', 'guide')}.csv",
+                        mime="text/csv",
+                        width="stretch",
+                        key="dl_filtered_table_csv",
+                    )
 
                 if is_simple:
                     display_df = pd.DataFrame({

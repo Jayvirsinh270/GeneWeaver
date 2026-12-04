@@ -46,3 +46,37 @@ def test_distributed_scheduler_finds_spikes():
     assert 25_000 in hit_coords
     assert 45_000 in hit_coords
     assert metrics.total_candidates_found >= 3
+
+
+def test_distributed_scheduler_supports_cas12a_and_bulges():
+    g23 = "GAGTCCGAGCAGAAGAAGAAGAA"
+    # Embed 5' TTTA PAM Cas12a exact hit and a 1-nt DNA bulge hit for SpCas9
+    seq = "AAAA" * 300 + "TTTA" + g23 + "CCCC" * 300
+    scheduler = DistributedScheduler(num_workers=2, use_dask=False)
+    hits, metrics = scheduler.execute_distributed_alignment(
+        full_sequence=seq,
+        target_guide=g23,
+        pam_motif="TTTV",
+        max_mismatches=1,
+        chrom_name="chr12",
+        pam_orientation="5_PRIME",
+        scan_reverse_strand=True,
+        include_bulges=False,
+        nuclease_id="cas12a_cpf1",
+    )
+    assert any(h.global_pos == 1200 and h.mismatches == 0 for h in hits)
+    assert metrics.total_candidates_found >= 1
+
+    g20 = "GAGTCCGAGCAGAAGAAGAA"
+    bulge_seq = "TTTT" * 300 + g20[:8] + "C" + g20[8:] + "AGG" + "GGGG" * 300
+    b_hits, _ = scheduler.execute_distributed_alignment(
+        full_sequence=bulge_seq,
+        target_guide=g20,
+        pam_motif="NGG",
+        max_mismatches=2,
+        chrom_name="chr1",
+        include_bulges=True,
+        nuclease_id="sp_cas9",
+    )
+    assert any(h.bulge_type == "DNA_BULGE" for h in b_hits)
+

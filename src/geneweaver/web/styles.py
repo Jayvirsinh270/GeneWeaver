@@ -839,6 +839,25 @@ def inject_theme_css(is_light: bool) -> None:
         .badge-cancer {{ background: var(--alert-danger-bg); border: 1px solid var(--alert-danger-border); color: var(--alert-danger-title); }}
         .badge-exon {{ background: var(--alert-warn-bg); border: 1px solid var(--alert-warn-border); color: var(--alert-warn-title); }}
         .badge-safe {{ background: var(--alert-success-bg); border: 1px solid var(--alert-success-border); color: var(--alert-success-title); }}
+        .badge-bulge {{ background: var(--primary-indigo-soft); border: 1px solid var(--primary-indigo); color: var(--primary-indigo-fg); }}
+        .qc-pill-row {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 8px 0 12px 0;
+        }}
+        .qc-pill {{
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            background: var(--chip-bg);
+            border: 1px solid var(--chip-border);
+            color: var(--text-secondary);
+        }}
 
         /* Sidebar Refinements */
         section[data-testid="stSidebar"] {{

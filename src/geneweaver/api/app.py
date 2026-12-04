@@ -12,12 +12,12 @@ from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from geneweaver import __version__
 from geneweaver.parser.validator import validate_and_clean_guide, validate_and_clean_pam
 from geneweaver.exceptions import InvalidGuideError, InvalidPamError
-from geneweaver.baseline.cpu_aligner import _find_best_1nt_bulge
 from geneweaver.cuda.router import EngineRouter
-from geneweaver.biology.hsu_zhang import calculate_hsu_zhang_score, classify_risk_tier
-from geneweaver.biology.cfd import calculate_cfd_score
+from geneweaver.biology.cfd import score_hit_cfd
+from geneweaver.biology.batch_screener import screen_guides_batch
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus
 from geneweaver.biology.primer import design_validation_primers
@@ -77,7 +77,7 @@ app = FastAPI(
         "Base Editing (CBE/ABE) bystander quantification, Prime Editing pegRNA architecture, "
         "and Preclinical In-Vivo Delivery kinetics."
     ),
-    version="2.5.0",
+    version=__version__,
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -137,7 +137,21 @@ class PrimeEditRequest(BaseModel):
 class PrimerRequest(BaseModel):
     chromosome: str = Field("chr1", examples=["chr1"])
     cut_position: int = Field(..., examples=[1054200])
-    locus_sequence: str = Field(..., description="23-bp target sequence", examples=["GAGTCCGAGCAGAAGAAGAATGG"])
+    locus_sequence: str = Field(..., description="Target locus sequence", examples=["GAGTCCGAGCAGAAGAAGAATGG"])
+    flanking_upstream: Optional[str] = Field("", description="Optional real upstream flanking DNA (>=30 bp)")
+    flanking_downstream: Optional[str] = Field("", description="Optional real downstream flanking DNA (>=30 bp)")
+
+
+class BatchScreenRequest(BaseModel):
+    guides: List[str] = Field(..., min_length=1, description="List of candidate guide spacers to rank")
+    target_dna_sequence: str = Field(..., description="Target genomic DNA sequence string to screen against")
+    pam_motif: Optional[str] = Field(None, description="Optional PAM motif (defaults to nuclease canonical PAM)")
+    chromosome_name: str = Field("chr1", description="Chromosome identifier")
+    max_mismatches: int = Field(4, ge=0, le=6)
+    min_score_cutoff: float = Field(0.01, ge=0.0, le=1.0)
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system ID")
+    scan_reverse_strand: bool = Field(True)
+    include_bulges: bool = Field(False)
 
 
 class DeliverySimRequest(BaseModel):
@@ -211,7 +225,7 @@ class EpigeneticModulationRequest(BaseModel):
 def root():
     return {
         "engine": "GeneWeaver CRISPR Discovery & Precision Editing Engine",
-        "version": "2.5.0",
+        "version": __version__,
         "status": "ONLINE",
         "research_disclaimer": (
             "Research and software evaluation only; outputs are not validated for clinical use."
@@ -219,13 +233,14 @@ def root():
         "documentation_url": "/docs",
         "capabilities": [
             "dual_mode_alignment",
+            "batch_multi_guide_screening",
             "doench16_on_target_efficiency",
             "hsu_zhang_and_cfd_scoring",
-            "universal_multi_nuclease (SpCas9, Cas12a, SaCas9, CasMINI)",
+            "universal_multi_nuclease (SpCas9, SpCas9-HF1, HiFi, SpRY, Cas12a, SaCas9, CasMINI)",
             "base_editing_cbe_abe_bystander_simulation",
             "prime_editing_pegrna_architecture",
             "in_vivo_delivery_and_chromatin_simulation",
-            "pcr_validation_primer_synthesis",
+            "pcr_validation_primer_synthesis_with_qc",
             "clinical_gene_disease_search"
         ]
     }
@@ -235,7 +250,7 @@ def root():
 def health():
     return {
         "status": "healthy",
-        "version": "2.5.0",
+        "version": __version__,
     }
 
 
@@ -249,8 +264,6 @@ def align_target(req: AlignRequest):
         clean_pam = validate_and_clean_pam(req.pam_motif)
     except (InvalidGuideError, InvalidPamError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-    from geneweaver.biology.nucleases import apply_nuclease_fidelity
 
     t_start = time.perf_counter()
     raw_hits, backend_used = EngineRouter.align_sequence(
@@ -269,27 +282,17 @@ def align_target(req: AlignRequest):
 
     scored_hits = []
     p_len = len(clean_pam)
-    g_len = nuc.guide_length_nt
 
     for h in raw_hits:
-        if h.bulge_type == "NONE":
-            if nuc.pam_orientation == "5_PRIME":
-                cand_pam = h.sequence[:p_len]
-                cand_guide = h.sequence[p_len:p_len + g_len]
-            else:
-                cand_guide = h.sequence[:g_len]
-                cand_pam = h.sequence[g_len:g_len + p_len] if len(h.sequence) >= g_len + p_len else clean_pam
-        else:
-            cand_pam = h.sequence[:p_len] if nuc.pam_orientation == "5_PRIME" else h.sequence[-p_len:]
-            raw_g = h.sequence[p_len:] if nuc.pam_orientation == "5_PRIME" else h.sequence[:-p_len]
-            _, cand_guide = _find_best_1nt_bulge(clean_g, raw_g, h.bulge_type, max_mismatches=6)
-            if not cand_guide:
-                cand_guide = (raw_g + "A" * g_len)[:g_len]
-
-        raw_cfd = calculate_cfd_score(clean_g, cand_guide, pam=cand_pam, nuclease_id=nuc.id)
-        if h.bulge_type != "NONE":
-            raw_cfd *= 0.45
-        cfd = apply_nuclease_fidelity(raw_cfd, h.mismatches, nuc.id, h.bulge_type)
+        cfd = score_hit_cfd(
+            target_guide=clean_g,
+            hit_sequence=h.sequence,
+            pam_len=p_len,
+            mismatches=h.mismatches,
+            nuclease_id=nuc.id,
+            pam_orientation=nuc.pam_orientation,
+            bulge_type=h.bulge_type,
+        )
 
         if h.hsu_score >= req.min_score_cutoff or cfd >= req.min_score_cutoff:
             ann = annotate_genomic_locus(h.chrom_name, h.global_pos)
@@ -460,19 +463,96 @@ def simulate_delivery_endpoint(req: DeliverySimRequest):
     }
 
 
-@app.post("/api/v1/primers", summary="Automated PCR Primer Synthesis")
+@app.post("/api/v1/batch-screen", summary="Batch Screen & Rank Multiple Candidate sgRNAs")
+def batch_screen_endpoint(req: BatchScreenRequest):
+    try:
+        report = screen_guides_batch(
+            guides=req.guides,
+            sequence=req.target_dna_sequence.upper(),
+            pam_motif=req.pam_motif,
+            max_mismatches=req.max_mismatches,
+            min_score=req.min_score_cutoff,
+            nuclease_id=req.nuclease_id,
+            scan_reverse_strand=req.scan_reverse_strand,
+            include_bulges=req.include_bulges,
+            chrom_name=req.chromosome_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "nuclease_id": report.nuclease_id,
+        "nuclease_name": report.nuclease_name,
+        "pam_motif": report.pam_motif,
+        "total_bp_scanned": report.total_bp_scanned,
+        "elapsed_seconds": report.elapsed_seconds,
+        "backend_used": report.backend_used,
+        "executive_summary": report.executive_summary,
+        "rejected_guides": report.rejected_guides,
+        "top_lead": (
+            {
+                "rank": report.top_lead.rank,
+                "guide_seq": report.top_lead.guide_seq,
+                "composite_lead_score": report.top_lead.composite_lead_score,
+                "genome_specificity_index": report.top_lead.genome_specificity_index,
+                "on_target_score": report.top_lead.on_target_score,
+                "clinical_verdict": report.top_lead.clinical_verdict,
+            }
+            if report.top_lead
+            else None
+        ),
+        "results": [
+            {
+                "rank": r.rank,
+                "guide_seq": r.guide_seq,
+                "pam_motif": r.pam_motif,
+                "on_target_score": r.on_target_score,
+                "on_target_tier": r.on_target_tier,
+                "gc_pct": r.gc_pct,
+                "melting_temp_c": r.melting_temp_c,
+                "genome_specificity_index": r.genome_specificity_index,
+                "composite_lead_score": r.composite_lead_score,
+                "exact_on_target_hits": r.exact_on_target_hits,
+                "total_off_targets": r.total_off_targets,
+                "high_risk_off_targets": r.high_risk_off_targets,
+                "moderate_risk_off_targets": r.moderate_risk_off_targets,
+                "exonic_off_targets": r.exonic_off_targets,
+                "cancer_hallmark_off_targets": r.cancer_hallmark_off_targets,
+                "bulge_off_targets": r.bulge_off_targets,
+                "cumulative_off_target_burden": r.cumulative_off_target_burden,
+                "clinical_verdict": r.clinical_verdict,
+            }
+            for r in report.results
+        ],
+    }
+
+
+@app.post("/api/v1/primers", summary="Automated PCR Primer Synthesis with Biophysical QC")
 def generate_primers(req: PrimerRequest):
-    primers = design_validation_primers(req.chromosome, req.cut_position, req.locus_sequence)
+    primers = design_validation_primers(
+        req.chromosome,
+        req.cut_position,
+        req.locus_sequence,
+        flanking_upstream=req.flanking_upstream or "",
+        flanking_downstream=req.flanking_downstream or "",
+    )
     return {
         "chromosome": primers.target_chrom,
         "cut_position": primers.cut_position,
         "forward_primer": primers.forward_primer,
         "forward_tm": primers.forward_tm,
         "forward_gc": primers.forward_gc,
+        "forward_gc_clamp": primers.forward_gc_clamp,
         "reverse_primer": primers.reverse_primer,
         "reverse_tm": primers.reverse_tm,
         "reverse_gc": primers.reverse_gc,
-        "amplicon_length_bp": primers.amplicon_length_bp
+        "reverse_gc_clamp": primers.reverse_gc_clamp,
+        "tm_delta_c": primers.tm_delta_c,
+        "self_dimer_risk": primers.self_dimer_risk,
+        "primer_quality_tier": primers.primer_quality_tier,
+        "flanking_source": primers.flanking_source,
+        "amplicon_length_bp": primers.amplicon_length_bp,
+        "pcr_protocol": primers.pcr_protocol,
     }
 
 

@@ -96,6 +96,68 @@ def calculate_cfd_score(
     return float(max(0.0, min(1.0, cfd_score)))
 
 
+def extract_guide_and_pam_for_cfd(
+    hit_sequence: str,
+    target_guide: str,
+    pam_len: int,
+    pam_orientation: str = "3_PRIME",
+    bulge_type: str = "NONE",
+) -> Tuple[str, str]:
+    """
+    Extracts equal-length aligned guide sequence and PAM for CFD scoring.
+    Handles 5' vs 3' PAM orientation as well as 1-nt DNA and RNA bulges.
+    """
+    req_len = len(target_guide)
+    if bulge_type == "NONE":
+        if pam_orientation == "5_PRIME":
+            return hit_sequence[pam_len:pam_len + req_len], hit_sequence[:pam_len]
+        return hit_sequence[:req_len], (
+            hit_sequence[req_len:req_len + pam_len] if len(hit_sequence) >= req_len + pam_len else "NGG"
+        )
+
+    from geneweaver.baseline.cpu_aligner import _find_best_1nt_bulge
+
+    if pam_orientation == "5_PRIME":
+        cand_pam = hit_sequence[:pam_len]
+        raw_guide = hit_sequence[pam_len:]
+    else:
+        cand_pam = hit_sequence[-pam_len:]
+        raw_guide = hit_sequence[:-pam_len]
+
+    _, aligned_seq = _find_best_1nt_bulge(target_guide, raw_guide, bulge_type, max_mismatches=6)
+    if not aligned_seq:
+        aligned_seq = (raw_guide + "A" * req_len)[:req_len]
+    return aligned_seq, cand_pam
+
+
+def score_hit_cfd(
+    target_guide: str,
+    hit_sequence: str,
+    pam_len: int,
+    mismatches: int,
+    nuclease_id: str = "sp_cas9",
+    pam_orientation: str = "3_PRIME",
+    bulge_type: str = "NONE",
+) -> float:
+    """
+    Computes nuclease-adjusted CFD score for a raw alignment hit window.
+    Applies canonical bulge penalty (0.45x) and high-fidelity nuclease scaling.
+    """
+    from geneweaver.biology.nucleases import apply_nuclease_fidelity
+
+    cand_guide, cand_pam = extract_guide_and_pam_for_cfd(
+        hit_sequence=hit_sequence,
+        target_guide=target_guide,
+        pam_len=pam_len,
+        pam_orientation=pam_orientation,
+        bulge_type=bulge_type,
+    )
+    raw_cfd = calculate_cfd_score(target_guide, cand_guide, pam=cand_pam, nuclease_id=nuclease_id)
+    if bulge_type != "NONE":
+        raw_cfd *= 0.45
+    return apply_nuclease_fidelity(raw_cfd, mismatches, nuclease_id, bulge_type)
+
+
 def classify_cfd_risk(score: float) -> str:
     """Classifies CFD cutting score into risk categories."""
     if score >= 0.50:
