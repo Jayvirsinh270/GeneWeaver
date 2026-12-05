@@ -16,12 +16,14 @@ from geneweaver.api.app import (
     BaseEditRequest,
     BatchScreenRequest,
     DeliverySimRequest,
+    IndelPredictRequest,
     OnTargetRequest,
     PrimeEditRequest,
     align_target,
     batch_screen_endpoint,
     design_pegrna_endpoint,
     get_on_target_score,
+    predict_repair_endpoint,
     simulate_base_edit_endpoint,
     simulate_delivery_endpoint,
 )
@@ -61,6 +63,8 @@ def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
             res = design_pegrna_endpoint(PrimeEditRequest(**payload))
         elif endpoint == "/api/v1/batch-screen":
             res = batch_screen_endpoint(BatchScreenRequest(**payload))
+        elif endpoint == "/api/v1/repair/predict":
+            res = predict_repair_endpoint(IndelPredictRequest(**payload))
         else:
             res = simulate_delivery_endpoint(DeliverySimRequest(**payload))
 
@@ -238,6 +242,12 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "chromosome_name": "chr1",
                 "max_mismatches": 3,
                 "nuclease_id": "sp_cas9",
+            },
+            "/api/v1/repair/predict": {
+                "guide_sequence": guide_20,
+                "pam_motif": "NGG",
+                "cut_geometry": "BLUNT",
+                "top_k": 10,
             },
             "/api/v1/base-edit": {
                 "protospacer_sequence": guide_20,

@@ -5,6 +5,7 @@ base editing (CBE/ABE) deamination windows, pegRNA prime editing, and in-vivo de
 Includes auto-generated Swagger UI (/docs) and OpenAPI specification.
 """
 
+import base64
 import os
 import time
 from typing import Annotated, Dict, List, Optional
@@ -21,6 +22,14 @@ from geneweaver.biology.batch_screener import screen_guides_batch
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus
 from geneweaver.biology.primer import design_validation_primers
+from geneweaver.biology.indel_predictor import (
+    predict_repair_outcomes,
+    resolve_locus_repair_context,
+)
+from geneweaver.biology.fastq_analyzer import (
+    parse_fastq_records,
+    analyze_amplicon_reads,
+)
 from geneweaver.biology.delivery_sim import (
     simulate_in_vivo_delivery,
     CELL_TYPE_PROFILES,
@@ -219,6 +228,34 @@ class EpigeneticModulationRequest(BaseModel):
     guide_efficiency_score: float = Field(85.0, ge=0.0, le=100.0, description="Predicted on-target binding efficiency score")
 
 
+class IndelPredictRequest(BaseModel):
+    target_context_dna: Optional[str] = Field(
+        None,
+        description="Double-stranded target locus sequence spanning the cut site (>= 12 bp). Optional if guide_sequence is provided.",
+        examples=["CTGACTGTACGACTGATCGAGTCCGAGCAGAAGAAGAAGGGATCGTAGCTAGCTA"],
+    )
+    guide_sequence: Optional[str] = Field(
+        None,
+        description="Optional sgRNA spacer used to synthesize locus context when target_context_dna is omitted.",
+        examples=["GAGTCCGAGCAGAAGAAGAA"],
+    )
+    pam_motif: str = Field("NGG", description="PAM motif associated with guide_sequence")
+    cut_index: Optional[int] = Field(None, ge=4, description="0-based cleavage offset inside target_context_dna")
+    cut_geometry: str = Field("BLUNT", description="'BLUNT' (Cas9) or 'STAGGERED_5NT_OVERHANG' (Cas12a / CasMINI)")
+    top_k: int = Field(15, ge=1, le=50, description="Maximum number of top predicted repair alleles to return")
+
+
+class FastqAnalyzeRequest(BaseModel):
+    reference_amplicon: str = Field(..., description="Wild-type reference amplicon DNA (5'->3', >= 24 nt)")
+    cut_position_in_ref: Optional[int] = Field(None, ge=8, description="0-based cleavage site inside reference_amplicon")
+    fastq_text: Optional[str] = Field(None, description="Plain-text FASTQ, FASTA, or newline-delimited sequencing reads")
+    fastq_gzip_base64: Optional[str] = Field(None, description="Optional Base64-encoded .fastq.gz binary payload")
+    hdr_donor_seq: str = Field("", description="Optional HDR knock-in donor or expected modified amplicon sequence")
+    min_avg_phred: float = Field(20.0, ge=0.0, le=45.0, description="Minimum mean Phred+33 read quality threshold")
+    quant_window_bp: int = Field(18, ge=6, le=40, description="Quantification window radius around the cut site (bp)")
+    cut_geometry: str = Field("BLUNT", description="Cut geometry for paired Predicted-vs-Observed correlation")
+
+
 # ----------------- API ENDPOINTS -----------------
 
 @app.get("/", summary="Root Health & Metadata")
@@ -241,6 +278,8 @@ def root():
             "prime_editing_pegrna_architecture",
             "in_vivo_delivery_and_chromatin_simulation",
             "pcr_validation_primer_synthesis_with_qc",
+            "nhej_mmej_indel_outcome_prediction",
+            "wet_lab_amplicon_fastq_validation",
             "clinical_gene_disease_search"
         ]
     }
@@ -894,4 +933,148 @@ def list_epigenetic_presets():
 @app.get("/api/v1/epigenetics/promoter-curve", summary="Generate TSS Promoter Distance Modulation Curve Points")
 def get_promoter_curve(gene_symbol: str = "HBG1", effector_key: str = "dcas9_vpr", step_bp: int = 25):
     return generate_promoter_window_profile(gene_symbol=gene_symbol, effector_key=effector_key, step_bp=step_bp)
+
+
+@app.post("/api/v1/repair/predict", summary="Predict Post-Cut NHEJ & MMEJ DNA Repair Indel Outcomes")
+def predict_repair_endpoint(req: IndelPredictRequest):
+    if req.target_context_dna and req.target_context_dna.strip():
+        ctx_dna = req.target_context_dna.strip()
+        cut_idx = req.cut_index
+        source = "Direct Target Sequence"
+    elif req.guide_sequence and req.guide_sequence.strip():
+        ctx_dna, cut_idx, source = resolve_locus_repair_context(
+            guide_seq=req.guide_sequence.strip(),
+            pam_seq=req.pam_motif,
+            cut_geometry=req.cut_geometry,
+        )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either target_context_dna or guide_sequence.",
+        )
+
+    try:
+        res = predict_repair_outcomes(
+            target_context_dna=ctx_dna,
+            cut_index=cut_idx,
+            cut_geometry=req.cut_geometry,
+            top_k=req.top_k,
+            context_source=source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "target_context_dna": res.target_context_dna,
+        "cut_index": res.cut_index,
+        "cut_geometry": res.cut_geometry,
+        "context_source": res.context_source,
+        "frameshift_pct": res.frameshift_pct,
+        "in_frame_pct": res.in_frame_pct,
+        "mmej_share_pct": res.mmej_share_pct,
+        "nhej_share_pct": res.nhej_share_pct,
+        "top1_allele_pct": res.top1_allele_pct,
+        "repair_precision_score": res.repair_precision_score,
+        "knockout_efficacy_tier": res.knockout_efficacy_tier,
+        "dominant_event": res.dominant_event,
+        "indel_spectrum": {str(k): v for k, v in res.indel_spectrum.items()},
+        "pathway_notes": res.pathway_notes,
+        "top_events": [
+            {
+                "rank": ev.rank,
+                "indel_label": ev.indel_label,
+                "indel_size": ev.indel_size,
+                "event_type": ev.event_type,
+                "pathway": ev.pathway,
+                "probability_pct": ev.probability_pct,
+                "is_frameshift": ev.is_frameshift,
+                "microhomology_seq": ev.microhomology_seq,
+                "microhomology_len": ev.microhomology_len,
+                "inserted_seq": ev.inserted_seq,
+                "deleted_seq": ev.deleted_seq,
+                "visual_alignment": ev.visual_alignment,
+            }
+            for ev in res.top_events
+        ],
+    }
+
+
+@app.post("/api/v1/repair/analyze-fastq", summary="Analyze Wet-Lab Amplicon Sequencing (.fastq / .fastq.gz) Reads")
+def analyze_fastq_endpoint(req: FastqAnalyzeRequest):
+    raw_input = None
+    filename = "api_upload.fastq"
+    if req.fastq_gzip_base64:
+        try:
+            raw_input = base64.b64decode(req.fastq_gzip_base64)
+            filename = "api_upload.fastq.gz"
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid base64 gzip payload: {exc}")
+    elif req.fastq_text is not None:
+        raw_input = req.fastq_text
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either fastq_text or fastq_gzip_base64.",
+        )
+
+    try:
+        reads = parse_fastq_records(raw_input, filename=filename)
+        if not reads:
+            raise ValueError("No valid FASTQ or FASTA reads parsed from payload.")
+
+        # Compute paired in-silico prediction for correlation metric if reference is long enough
+        pred_ref = predict_repair_outcomes(
+            target_context_dna=req.reference_amplicon,
+            cut_index=req.cut_position_in_ref,
+            cut_geometry=req.cut_geometry,
+        )
+        res = analyze_amplicon_reads(
+            reads=reads,
+            reference_amplicon=req.reference_amplicon,
+            cut_position_in_ref=req.cut_position_in_ref,
+            hdr_donor_seq=req.hdr_donor_seq,
+            min_avg_phred=req.min_avg_phred,
+            quant_window_bp=req.quant_window_bp,
+            prediction_result=pred_ref,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "total_reads": res.total_reads,
+        "passed_qc_reads": res.passed_qc_reads,
+        "low_quality_reads": res.low_quality_reads,
+        "aligned_reads": res.aligned_reads,
+        "unaligned_reads": res.unaligned_reads,
+        "wt_reads": res.wt_reads,
+        "modified_reads": res.modified_reads,
+        "deletion_reads": res.deletion_reads,
+        "insertion_reads": res.insertion_reads,
+        "hdr_reads": res.hdr_reads,
+        "substitution_reads": res.substitution_reads,
+        "editing_efficiency_pct": res.editing_efficiency_pct,
+        "indel_pct": res.indel_pct,
+        "hdr_pct": res.hdr_pct,
+        "wt_pct": res.wt_pct,
+        "frameshift_pct": res.frameshift_pct,
+        "in_frame_pct": res.in_frame_pct,
+        "mean_phred_quality": res.mean_phred_quality,
+        "predicted_vs_observed_r": res.predicted_vs_observed_r,
+        "indel_histogram_edited_pct": {str(k): v for k, v in res.indel_histogram_edited_pct.items()},
+        "indel_histogram_aligned_pct": {str(k): v for k, v in res.indel_histogram_aligned_pct.items()},
+        "qc_notes": res.qc_notes,
+        "top_alleles": [
+            {
+                "rank": al.rank,
+                "category": al.category,
+                "indel_size": al.indel_size,
+                "read_count": al.read_count,
+                "pct_of_aligned": al.pct_of_aligned,
+                "pct_of_edited": al.pct_of_edited,
+                "is_frameshift": al.is_frameshift,
+                "aligned_preview": al.aligned_preview,
+            }
+            for al in res.top_alleles
+        ],
+    }
 

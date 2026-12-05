@@ -40,6 +40,7 @@ from geneweaver.web.views.exports_system import render_exports_system_workspace
 from geneweaver.web.views.inspector_3d import render_inspector_3d_workspace
 from geneweaver.web.views.optimizer_studio import render_optimizer_workspace
 from geneweaver.web.views.patient_variants import render_patient_variants_workspace
+from geneweaver.web.views.repair_lab import render_repair_lab_workspace
 from geneweaver.web.views.safety_scan import render_safety_scan_workspace
 
 
@@ -57,6 +58,7 @@ WORKSPACES = [
     "✨ Optimizer",
     "🎯 Base & Prime",
     "✂️ Dual & Epi",
+    "🧪 Repair & FASTQ",
     "🩺 Patient VCF",
     "📦 Exports & API",
 ]
@@ -666,6 +668,15 @@ elif active_ws == WORKSPACES[3]:
 elif active_ws == WORKSPACES[4]:
     render_dual_epigenetic_workspace(is_light=is_light)
 elif active_ws == WORKSPACES[5]:
+    render_repair_lab_workspace(
+        is_simple=is_simple,
+        is_light=is_light,
+        raw_guide=raw_guide,
+        raw_pam=raw_pam,
+        curr_nuc=curr_nuc,
+        fasta_path=fasta_target_path,
+    )
+elif active_ws == WORKSPACES[6]:
     render_patient_variants_workspace(is_light=is_light)
 else:
     render_exports_system_workspace(is_simple=is_simple, is_light=is_light, raw_guide=raw_guide, gpu0=gpu0)

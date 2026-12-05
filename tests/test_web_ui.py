@@ -31,6 +31,7 @@ def test_web_app_initial_boot_and_workspaces():
         "✨ Optimizer",
         "🎯 Base & Prime",
         "✂️ Dual & Epi",
+        "🧪 Repair & FASTQ",
         "🩺 Patient VCF",
         "📦 Exports & API",
         "📊 Safety Scan",
