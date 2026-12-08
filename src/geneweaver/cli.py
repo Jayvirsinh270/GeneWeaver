@@ -246,6 +246,128 @@ def cmd_serve_api(args):
     uvicorn.run("geneweaver.api.app:app", host=args.host, port=args.port, reload=args.reload)
 
 
+def cmd_screen_batch(args):
+    """Screens multiple candidate sgRNAs in batch against a FASTA file and prints a ranked Rich table."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.batch_screener import screen_guides_batch
+
+    console = Console()
+    guides = []
+    if args.guides_file:
+        with open(args.guides_file, "r", encoding="utf-8") as fh:
+            guides.extend(line.strip() for line in fh if line.strip())
+    if args.guides:
+        guides.extend(g.strip() for g in args.guides.split(",") if g.strip())
+
+    report = screen_guides_batch(
+        guides=guides,
+        fasta_path=args.fasta,
+        pam_motif=args.pam or None,
+        max_mismatches=args.mismatches,
+        nuclease_id=args.nuclease,
+        include_bulges=args.include_bulges,
+    )
+
+    console.print(Panel.fit(f"[bold cyan]Batch Multi-Guide Screen[/bold cyan]\n{report.executive_summary}", border_style="cyan"))
+    table = Table(title="Ranked Candidate Guide Leaderboard", border_style="green")
+    table.add_column("Rank", justify="right")
+    table.add_column("Guide Spacer", style="bold cyan")
+    table.add_column("Composite", justify="right", style="bold green")
+    table.add_column("Specificity", justify="right")
+    table.add_column("On-Target", justify="right")
+    table.add_column("Off-Targets", justify="right")
+    table.add_column("High Risk", justify="right", style="bold red")
+    table.add_column("Verdict")
+
+    for r in report.results:
+        table.add_row(
+            str(r.rank),
+            r.guide_seq,
+            f"{r.composite_lead_score:.1f}",
+            f"{r.genome_specificity_index:.1f}",
+            f"{r.on_target_score:.1f}",
+            str(r.total_off_targets),
+            str(r.high_risk_off_targets),
+            r.clinical_verdict,
+        )
+    console.print(table)
+
+    if args.output:
+        parent = os.path.dirname(args.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if args.output.lower().endswith(".json"):
+            with open(args.output, "w", encoding="utf-8") as fh:
+                json.dump([r.__dict__ for r in report.results], fh, indent=2)
+        else:
+            with open(args.output, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.writer(fh)
+                writer.writerow([
+                    "Rank", "Guide_Seq", "Composite_Score", "Specificity_Index",
+                    "On_Target_Score", "Total_Off_Targets", "High_Risk_Off", "Clinical_Verdict",
+                ])
+                for r in report.results:
+                    writer.writerow([
+                        r.rank, r.guide_seq, r.composite_lead_score, r.genome_specificity_index,
+                        r.on_target_score, r.total_off_targets, r.high_risk_off_targets, r.clinical_verdict,
+                    ])
+        console.print(f"[bold green]Exported batch leaderboard to {args.output}[/bold green]")
+
+
+def cmd_multiplex(args):
+    """Evaluates multiplex CRISPR cocktail compatibility and chromosomal translocation risk."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.multiplex import (
+        MultiplexTargetInput,
+        analyze_multiplex_panel,
+        get_multiplex_clinical_cocktails,
+    )
+
+    console = Console()
+    cocktails = get_multiplex_clinical_cocktails()
+    if args.cocktail in cocktails:
+        c = cocktails[args.cocktail]
+        targets = [MultiplexTargetInput(**t) for t in c["targets"]]
+        nuclease_id = args.nuclease or c["nuclease_id"]
+    else:
+        raw_items = [g.strip() for g in args.guides.split(",") if g.strip()]
+        targets = [
+            MultiplexTargetInput(label=f"Target-{i+1}", guide_seq=g, chromosome=f"chr{i+1}", cut_pos=1_000_000 + i * 100)
+            for i, g in enumerate(raw_items)
+        ]
+        nuclease_id = args.nuclease or "sp_cas9"
+
+    rep = analyze_multiplex_panel(targets, nuclease_id=nuclease_id, is_dsb_nuclease=not args.dsb_free)
+    console.print(
+        Panel.fit(
+            f"[bold cyan]Multiplex Translocation & Compatibility Audit[/bold cyan]\n"
+            f"{rep.executive_summary}\n"
+            f"Tm Spread: {rep.tm_spread_c}°C | Payload: {rep.estimated_payload_kb} kb "
+            f"(AAV {'OK' if rep.aav_packaging_feasible else 'Exceeds 4.7 kb'})",
+            border_style="magenta",
+        )
+    )
+    table = Table(title="Pairwise Interaction & Rearrangement Matrix", border_style="yellow")
+    table.add_column("Pair", style="cyan")
+    table.add_column("Interaction Type")
+    table.add_column("Hazard Score", justify="right", style="bold")
+    table.add_column("Dimer (bp)", justify="right")
+    table.add_column("Tier", justify="center")
+    for pr in rep.pairwise_risks:
+        table.add_row(
+            pr.pair_label,
+            pr.interaction_type,
+            f"{pr.translocation_risk_score:.1f}/100",
+            str(pr.dimer_complementarity_bp),
+            pr.risk_tier,
+        )
+    console.print(table)
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="geneweaver",
@@ -292,6 +414,24 @@ def main():
     p_api.add_argument("--port", type=int, default=8000, help="Bind port")
     p_api.add_argument("--reload", action="store_true", help="Enable hot reload")
 
+    # Subcommand: screen-batch
+    p_batch = subparsers.add_parser("screen-batch", help="Screen and rank multiple candidate sgRNAs in batch")
+    p_batch.add_argument("--fasta", type=str, default="data/benchmark_1000000_bp.fa", help="Path to FASTA file")
+    p_batch.add_argument("--guides", type=str, default="", help="Comma-separated candidate guide spacers")
+    p_batch.add_argument("--guides-file", type=str, default="", help="Optional text file with one guide spacer per line")
+    p_batch.add_argument("--pam", type=str, default="", help="Optional PAM motif")
+    p_batch.add_argument("--nuclease", type=str, default="sp_cas9", help="Nuclease system ID")
+    p_batch.add_argument("--mismatches", type=int, default=4, help="Max mismatches (0-6)")
+    p_batch.add_argument("--include-bulges", action="store_true", help="Include 1-nt bulges")
+    p_batch.add_argument("--output", type=str, default="", help="Optional export file path (.csv or .json)")
+
+    # Subcommand: multiplex
+    p_mux = subparsers.add_parser("multiplex", help="Audit multiplex CRISPR cocktail translocation & interference risk")
+    p_mux.add_argument("--cocktail", type=str, default="cart_triple_ko", help="Preset cocktail key (cart_triple_ko, hbf_dual_reactivation, cis_steric_hbb)")
+    p_mux.add_argument("--guides", type=str, default="", help="Optional comma-separated custom guide spacers (overrides --cocktail if unknown key)")
+    p_mux.add_argument("--nuclease", type=str, default="", help="Override nuclease ID")
+    p_mux.add_argument("--dsb-free", action="store_true", help="Simulate DSB-free base editing / nickase mode")
+
     args = parser.parse_args()
     if args.command == "benchmark-cpu":
         cmd_benchmark_cpu(args)
@@ -301,6 +441,10 @@ def main():
         cmd_search_gene(args)
     elif args.command == "serve-api":
         cmd_serve_api(args)
+    elif args.command == "screen-batch":
+        cmd_screen_batch(args)
+    elif args.command == "multiplex":
+        cmd_multiplex(args)
     else:
         parser.print_help()
 

@@ -11,7 +11,7 @@ from geneweaver.biology.batch_screener import screen_guides_batch
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.optimizer import repair_and_optimize_guide
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
-from geneweaver.web.styles import get_plotly_theme
+from geneweaver.web.styles import get_plotly_theme, render_simple_guide
 
 
 _BASE_CYCLE = {"A": "C", "C": "G", "G": "T", "T": "A"}
@@ -50,23 +50,38 @@ def render_optimizer_workspace(
     nuclease_id: str = "sp_cas9",
     max_mismatches: int = 4,
     include_bulges: bool = False,
+    is_simple: bool = False,
 ) -> None:
     """Renders Workspace 3: Auto-Repair, Clickable Mutation Scratchpad, Duel & Batch Guide Screener."""
     pt = get_plotly_theme(is_light)
 
     sub_repair, sub_scratch, sub_duel, sub_batch = st.tabs([
-        "✨ Autonomous Guide Auto-Repair",
-        "🔬 Clickable Mutation Scratchpad",
-        "⚔️ Head-to-Head Multi-Guide Duel",
-        "🏆 Batch Guide Screener",
+        "✨ Auto-Fix Risky Guide" if is_simple else "✨ Autonomous Guide Auto-Repair",
+        "🔬 Play With DNA Letters" if is_simple else "🔬 Clickable Mutation Scratchpad",
+        "⚔️ Compare Two Guides" if is_simple else "⚔️ Head-to-Head Multi-Guide Duel",
+        "🏆 Rank Many Guides at Once" if is_simple else "🏆 Batch Guide Screener",
     ])
 
     # ---------------- SUBTAB 1: AUTONOMOUS GUIDE AUTO-REPAIR ----------------
     with sub_repair:
-        st.subheader("✨ Autonomous CRISPR Guide Auto-Repair Engine")
+        st.subheader(
+            "✨ Automatic Guide Fixer (Safer Alternatives)"
+            if is_simple
+            else "✨ Autonomous CRISPR Guide Auto-Repair Engine"
+        )
         st.caption(
-            "Analyzes high-risk off-target bottlenecks and synthesizes repaired alternatives using exonic codon shifting, "
-            "5'-distal wobble engineering (Fu et al. Tru-gRNA), and terminal base optimization."
+            "Did your Safety Scan find accidental cuts? This tool adjusts 1–2 non-essential letters to reduce accidental DNA damage while keeping your target gene cut intact."
+            if is_simple
+            else "Analyzes high-risk off-target bottlenecks and synthesizes repaired alternatives using exonic codon shifting, 5'-distal wobble engineering (Fu et al. Tru-gRNA), and terminal base optimization."
+        )
+        render_simple_guide(
+            is_simple,
+            "How Auto-Fix Works",
+            "CRISPR allows small tweaks near the left end of the 20-letter guide. GeneWeaver tests safer variations and scores them out of 100.",
+            bullets=[
+                "<strong>Overall Quality Score (Out of 100):</strong> Higher means stronger target cutting AND fewer off-target risks.",
+                "Click <strong>Apply Best Repaired Guide & Rescan</strong> to switch to the top fix right away.",
+            ],
         )
 
         try:
@@ -89,7 +104,7 @@ def render_optimizer_workspace(
                         </div>
                         <div style="text-align: right;">
                             <span style="font-size: 0.82rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">
-                                Therapeutic Fitness
+                                {'Overall Quality Score' if is_simple else 'Therapeutic Fitness'}
                             </span>
                             <div style="font-size: 1.9rem; font-weight: 800; color: var(--accent-mint); font-family: var(--font-mono);">
                                 {best.therapeutic_fitness_index}/100
@@ -153,10 +168,20 @@ def render_optimizer_workspace(
 
     # ---------------- SUBTAB 2: CLICKABLE MUTATION SCRATCHPAD ----------------
     with sub_scratch:
-        st.subheader("🔬 In-Silico Live Mutation Scratchpad (Interactive Base Synthesizer)")
+        st.subheader(
+            "🔬 Interactive DNA Letter Sandbox"
+            if is_simple
+            else "🔬 In-Silico Live Mutation Scratchpad (Interactive Base Synthesizer)"
+        )
         st.caption(
-            "Click any nucleotide button below to cycle A → C → G → T in place (or edit the sequence directly) "
-            "and watch Doench '16 efficiency, GC stability, and binding thermodynamics update instantaneously."
+            "Click any letter button (1–20) below to change A → C → G → T and watch how strong your guide becomes in real time."
+            if is_simple
+            else "Click any nucleotide button below to cycle A → C → G → T in place (or edit the sequence directly) and watch Doench '16 efficiency, GC stability, and binding thermodynamics update instantaneously."
+        )
+        render_simple_guide(
+            is_simple,
+            "Sandbox Tip",
+            "Letters 1–10 (left half) are flexible; letters 11–20 (purple Seed Core) control exact target locking.",
         )
 
         default_20 = raw_guide[:20].upper()
@@ -233,14 +258,14 @@ def render_optimizer_workspace(
 
             m1, m2, m3, m4 = st.columns(4)
             with m1:
-                st.metric("🎯 On-Target Cleavage", f"{sc_eval.score}/100", delta=sc_eval.tier)
+                st.metric("🎯 Cutting Power" if is_simple else "🎯 On-Target Cleavage", f"{sc_eval.score}/100", delta=sc_eval.tier)
             with m2:
-                st.metric("🧬 GC Content", f"{sc_gc}%", delta="Ideal 40–60%" if 40 <= sc_gc <= 60 else "Sub-optimal")
+                st.metric("🧬 Letter Balance (GC)" if is_simple else "🧬 GC Content", f"{sc_gc}%", delta="Ideal 40–60%" if 40 <= sc_gc <= 60 else "Sub-optimal")
             with m3:
-                st.metric("🌡️ Duplex Tm", f"{sc_tm}°C", delta="Wallace Model")
+                st.metric("🌡️ Grip Temp" if is_simple else "🌡️ Duplex Tm", f"{sc_tm}°C", delta="Heat Stability" if is_simple else "Wallace Model")
             with m4:
                 seed_gc = calculate_gc_content(scratch_seq[10:20])
-                st.metric("🔒 Seed GC Density", f"{seed_gc}%", delta="R-loop Anchor")
+                st.metric("🔒 Core Grip Balance" if is_simple else "🔒 Seed GC Density", f"{seed_gc}%", delta="Lock Zone" if is_simple else "R-loop Anchor")
 
             if sc_eval.bonuses:
                 st.success("✅ " + " | ".join(sc_eval.bonuses))
@@ -251,8 +276,12 @@ def render_optimizer_workspace(
 
     # ---------------- SUBTAB 3: HEAD-TO-HEAD DUEL ----------------
     with sub_duel:
-        st.subheader("⚔️ Head-to-Head Multi-Guide Duel")
-        st.caption("Compare two candidate sgRNAs side-by-side to select the optimal clinical lead:")
+        st.subheader("⚔️ Compare Two DNA Guides Side-by-Side" if is_simple else "⚔️ Head-to-Head Multi-Guide Duel")
+        st.caption(
+            "Paste two 20-letter guide options below to quickly see which one cuts more cleanly:"
+            if is_simple
+            else "Compare two candidate sgRNAs side-by-side to select the optimal clinical lead:"
+        )
 
         duel_col1, duel_col2 = st.columns(2)
         with duel_col1:
@@ -336,10 +365,16 @@ def render_optimizer_workspace(
 
     # ---------------- SUBTAB 4: BATCH GUIDE SCREENER ----------------
     with sub_batch:
-        st.subheader("🏆 Batch Multi-Guide Genome Screener & Pareto Ranker")
+        st.subheader("🏆 Test Many Guides & Pick the Safest Winner" if is_simple else "🏆 Batch Multi-Guide Genome Screener & Pareto Ranker")
         st.caption(
-            "Screen multiple candidate sgRNAs simultaneously against the active genomic FASTA to rank "
-            "Doench '16 on-target potency against whole-genome off-target specificity."
+            "Paste multiple 20-letter guides below to test them all at once — GeneWeaver ranks the strongest & safest guide #1."
+            if is_simple
+            else "Screen multiple candidate sgRNAs simultaneously against the active genomic FASTA to rank Doench '16 on-target potency against whole-genome off-target specificity."
+        )
+        render_simple_guide(
+            is_simple,
+            "How to Read the Winner Chart",
+            "On the scatter plot after clicking Screen, the ideal winning guide sits toward the <strong>Top-Right corner</strong> (both strong cutting AND very safe across the genome).",
         )
 
         m_cur = st.session_state.get("metrics") or {}

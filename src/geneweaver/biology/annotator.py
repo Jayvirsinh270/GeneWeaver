@@ -9,7 +9,7 @@ Supports:
 from bisect import bisect_right
 from dataclasses import dataclass
 import re
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass

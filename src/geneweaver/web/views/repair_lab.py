@@ -15,7 +15,7 @@ from geneweaver.biology.fastq_analyzer import (
     analyze_amplicon_reads,
     generate_demo_fastq_text,
 )
-from geneweaver.web.styles import get_plotly_theme, render_banner
+from geneweaver.web.styles import get_plotly_theme, render_banner, render_simple_guide
 
 
 def _resolve_active_target_context(raw_guide: str, raw_pam: str, curr_nuc, fasta_path: str):
@@ -62,6 +62,7 @@ def render_repair_lab_workspace(
     pt = get_plotly_theme(is_light)
 
     default_ctx, default_cut, default_src = _resolve_active_target_context(raw_guide, raw_pam, curr_nuc, fasta_path)
+    ctx_sig = (raw_guide, raw_pam, getattr(curr_nuc, "id", "sp_cas9"), fasta_path, default_ctx[:32])
 
     if "repair_ctx_input" not in st.session_state:
         st.session_state["repair_ctx_input"] = default_ctx
@@ -70,6 +71,14 @@ def render_repair_lab_workspace(
         st.session_state["repair_ref_amplicon"] = default_ctx
         st.session_state["repair_ref_cut"] = int(default_cut)
         st.session_state["repair_hdr_donor"] = ""
+        st.session_state["last_repair_ctx_signature"] = ctx_sig
+    elif st.session_state.get("last_repair_ctx_signature") != ctx_sig and not st.session_state.get("repair_manual_lock", False):
+        st.session_state["repair_ctx_input"] = default_ctx
+        st.session_state["repair_cut_input"] = int(default_cut)
+        st.session_state["repair_src_label"] = default_src
+        st.session_state["repair_ref_amplicon"] = default_ctx
+        st.session_state["repair_ref_cut"] = int(default_cut)
+        st.session_state["last_repair_ctx_signature"] = ctx_sig
 
     def _sync_from_active_scan():
         ctx, c_idx, src = _resolve_active_target_context(raw_guide, raw_pam, curr_nuc, fasta_path)
@@ -78,6 +87,8 @@ def render_repair_lab_workspace(
         st.session_state["repair_src_label"] = src
         st.session_state["repair_ref_amplicon"] = ctx
         st.session_state["repair_ref_cut"] = int(c_idx)
+        st.session_state["repair_manual_lock"] = False
+        st.session_state["last_repair_ctx_signature"] = ctx_sig
 
     def _load_mmej_benchmark():
         # Strong 4-bp GGCC microhomology flanking DSB at index 42
@@ -87,6 +98,7 @@ def render_repair_lab_workspace(
         st.session_state["repair_src_label"] = "Microhomology Benchmark (4-nt GGCC Repeat)"
         st.session_state["repair_ref_amplicon"] = mmej_seq
         st.session_state["repair_ref_cut"] = 32
+        st.session_state["repair_manual_lock"] = True
 
     def _load_demo_fastq():
         ctx_use = st.session_state.get("repair_ref_amplicon", default_ctx)
@@ -112,8 +124,8 @@ def render_repair_lab_workspace(
         st.session_state["repair_hdr_donor"] = ref_seq[:c_pos] + "GAATTC" + ref_seq[c_pos:]
 
     sub_pred, sub_fastq = st.tabs([
-        "🧬 Post-Cut NHEJ / MMEJ Repair Predictor",
-        "🧪 Wet-Lab Amplicon .fastq Validator",
+        "🧬 How DNA Heals After Cutting" if is_simple else "🧬 Post-Cut NHEJ / MMEJ Repair Predictor",
+        "🧪 Check Real Lab Sequencing (.fastq)" if is_simple else "🧪 Wet-Lab Amplicon .fastq Validator",
     ])
 
     # ==================================================================
@@ -126,8 +138,19 @@ def render_repair_lab_workspace(
             else "Post-Cut DSB Repair Outcome Predictor (c-NHEJ vs. MMEJ Microhomology)"
         )
         st.caption(
-            "Forecasts how cellular DNA repair pathways mend the double-strand break — quantifying frameshift knockout probability, "
-            "templated +1 NHEJ insertions, and flanking microhomology-mediated deletions (-20 to +3 bp)."
+            "After Cas9 slices the DNA, the cell rushes to patch the break — usually adding or deleting a few letters. See whether that scramble successfully turns off the harmful gene!"
+            if is_simple
+            else "Forecasts how cellular DNA repair pathways mend the double-strand break — quantifying frameshift knockout probability, templated +1 NHEJ insertions, and flanking microhomology-mediated deletions (-20 to +3 bp)."
+        )
+        render_simple_guide(
+            is_simple,
+            "How to Read DNA Healing Scores",
+            "When turning OFF a broken gene, we want messy DNA patches that scramble its genetic message ('Frameshift').",
+            bullets=[
+                "<strong>Gene Turn-Off Rate (Frameshift %):</strong> Aim for <strong>75%+</strong> if you want to knock out a harmful gene completely.",
+                "<strong>Indigo &amp; Teal bars:</strong> Scrambled edits that successfully turn the gene OFF.",
+                "<strong>Amber bars (3, 6, 9 letters):</strong> Multiple-of-3 edits that keep the gene reading frame intact (may still leave the protein partially active).",
+            ],
         )
 
         btn_c1, btn_c2, btn_c3 = st.columns([1.2, 1.3, 1.5])
@@ -196,32 +219,34 @@ def render_repair_lab_workspace(
             # Top KPI Deck
             k1, k2, k3, k4 = st.columns(4)
             with k1:
-                tier_lbl = "High Knockout Efficacy" if pred.knockout_efficacy_tier == "HIGH_KO" else (
-                    "Moderate Knockout" if pred.knockout_efficacy_tier == "MODERATE_KO" else "In-Frame Risk"
+                tier_lbl = "Strong Gene Turn-Off" if (is_simple and pred.knockout_efficacy_tier == "HIGH_KO") else (
+                    "High Knockout Efficacy" if pred.knockout_efficacy_tier == "HIGH_KO" else (
+                        "Moderate Knockout" if pred.knockout_efficacy_tier == "MODERATE_KO" else "May Leave Protein Active"
+                    )
                 )
                 st.metric(
-                    "Frameshift Rate (Knockout)",
+                    "Gene Turn-Off Rate (Frameshift)" if is_simple else "Frameshift Rate (Knockout)",
                     f"{pred.frameshift_pct:.1f}%",
                     delta=tier_lbl,
                     delta_color="normal" if pred.frameshift_pct >= 66.0 else "inverse",
                 )
             with k2:
                 st.metric(
-                    "MMEJ vs. NHEJ Balance",
-                    f"{pred.mmej_share_pct:.1f}% MMEJ",
-                    delta=f"{pred.nhej_share_pct:.1f}% NHEJ",
+                    "Patch Style (Overlap vs. Quick Glue)" if is_simple else "MMEJ vs. NHEJ Balance",
+                    f"{pred.mmej_share_pct:.1f}% Overlap" if is_simple else f"{pred.mmej_share_pct:.1f}% MMEJ",
+                    delta=f"{pred.nhej_share_pct:.1f}% Quick Glue" if is_simple else f"{pred.nhej_share_pct:.1f}% NHEJ",
                 )
             with k3:
                 st.metric(
-                    "Repair Precision Score",
+                    "Predictability Score" if is_simple else "Repair Precision Score",
                     f"{pred.repair_precision_score:.1f} / 100",
-                    delta=f"Top-1 Allele: {pred.top1_allele_pct:.1f}%",
+                    delta=f"Top Result Share: {pred.top1_allele_pct:.1f}%" if is_simple else f"Top-1 Allele: {pred.top1_allele_pct:.1f}%",
                 )
             with k4:
                 st.metric(
-                    "Dominant Predicted Allele",
+                    "Most Likely DNA Change" if is_simple else "Dominant Predicted Allele",
                     pred.dominant_event,
-                    delta=f"In-Frame Rate: {pred.in_frame_pct:.1f}%",
+                    delta=f"Intact-Frame Risk: {pred.in_frame_pct:.1f}%" if is_simple else f"In-Frame Rate: {pred.in_frame_pct:.1f}%",
                 )
 
             # Spectrum + Pathway Chart
@@ -302,7 +327,15 @@ def render_repair_lab_workspace(
                 }
                 for ev in pred.top_events
             ]
-            st.dataframe(pd.DataFrame(allele_rows), width="stretch", hide_index=True)
+            allele_df = pd.DataFrame(allele_rows)
+            st.dataframe(allele_df, width="stretch", hide_index=True)
+            st.download_button(
+                "📥 Export Predicted Repair Alleles (.csv)",
+                data=allele_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"geneweaver_predicted_indels_{raw_guide[:10]}.csv",
+                mime="text/csv",
+                key="dl_pred_indels_csv",
+            )
 
     # ==================================================================
     # SUBTAB 2: WET-LAB AMPLICON .FASTQ / .FASTQ.GZ ANALYZER
@@ -314,8 +347,18 @@ def render_repair_lab_workspace(
             else "Wet-Lab Amplicon Sequencing QC & Editing Quantifier (.fastq / .fastq.gz)"
         )
         st.caption(
-            "Upload raw `.fastq`, `.fastq.gz`, `.fq`, or `.fasta` NGS amplicon reads (or launch a synthetic MiSeq test run) to measure "
-            "observed WT vs. NHEJ/MMEJ Indels vs. HDR precise integration and benchmark directly against predicted outcomes."
+            "Upload DNA sequencing reads from a real lab experiment (.fastq) or click the button below to generate a sample run — GeneWeaver counts how many DNA molecules were edited cleanly."
+            if is_simple
+            else "Upload raw `.fastq`, `.fastq.gz`, `.fq`, or `.fasta` NGS amplicon reads (or launch a synthetic MiSeq test run) to measure observed WT vs. NHEJ/MMEJ Indels vs. HDR precise integration and benchmark directly against predicted outcomes."
+        )
+        render_simple_guide(
+            is_simple,
+            "Quick Test for Beginners",
+            "Don't have a sequencing file handy? Click <strong>Generate &amp; Analyze Demo Run (.fastq)</strong> on the right to simulate 900 real lab DNA reads in one second.",
+            bullets=[
+                "<strong>Editing Efficiency:</strong> What % of cells in the dish actually got edited by CRISPR.",
+                "<strong>Wild-Type (WT):</strong> Untouched original DNA · <strong>Deletion / Insertion:</strong> Cut &amp; patched DNA · <strong>HDR Precise:</strong> Rewritten with a clean donor template.",
+            ],
         )
 
         top_u1, top_u2 = st.columns([2, 1])
@@ -406,35 +449,35 @@ def render_repair_lab_workspace(
                     m1, m2, m3, m4, m5 = st.columns(5)
                     with m1:
                         st.metric(
-                            "QC-Passed Reads",
+                            "Clean Reads Checked" if is_simple else "QC-Passed Reads",
                             f"{fq_res.passed_qc_reads:,} / {fq_res.total_reads:,}",
-                            delta=f"{fq_res.low_quality_reads:,} low-Q filtered",
+                            delta=f"{fq_res.low_quality_reads:,} noisy reads skipped" if is_simple else f"{fq_res.low_quality_reads:,} low-Q filtered",
                             delta_color="inverse" if fq_res.low_quality_reads > fq_res.total_reads * 0.2 else "normal",
                         )
                     with m2:
                         st.metric(
-                            "Editing Efficiency",
+                            "% DNA Edited in Lab" if is_simple else "Editing Efficiency",
                             f"{fq_res.editing_efficiency_pct:.1f}%",
-                            delta=f"{fq_res.modified_reads:,} modified reads",
+                            delta=f"{fq_res.modified_reads:,} edited reads",
                         )
                     with m3:
                         st.metric(
-                            "Indel vs. HDR Split",
+                            "Patch vs. Template Edit" if is_simple else "Indel vs. HDR Split",
                             f"{fq_res.indel_pct:.1f}% Indel",
-                            delta=f"{fq_res.hdr_pct:.1f}% HDR | {fq_res.wt_pct:.1f}% WT",
+                            delta=f"{fq_res.hdr_pct:.1f}% Donor | {fq_res.wt_pct:.1f}% Unchanged" if is_simple else f"{fq_res.hdr_pct:.1f}% HDR | {fq_res.wt_pct:.1f}% WT",
                         )
                     with m4:
                         st.metric(
-                            "Observed Frameshift %",
+                            "Observed Turn-Off %" if is_simple else "Observed Frameshift %",
                             f"{fq_res.frameshift_pct:.1f}%",
                             delta=f"{fq_res.in_frame_pct:.1f}% In-Frame",
                         )
                     with m5:
                         r_val = f"r = {fq_res.predicted_vs_observed_r:.3f}" if fq_res.predicted_vs_observed_r is not None else "N/A"
                         st.metric(
-                            "Pred. vs Obs. Match",
+                            "Prediction Match Accuracy" if is_simple else "Pred. vs Obs. Match",
                             r_val,
-                            delta="Indel Spectrum Pearson r",
+                            delta="1.00 = Perfect match" if is_simple else "Indel Spectrum Pearson r",
                         )
 
                     vc1, vc2 = st.columns([1.0, 1.6])

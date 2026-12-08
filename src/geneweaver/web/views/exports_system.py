@@ -17,9 +17,11 @@ from geneweaver.api.app import (
     BatchScreenRequest,
     DeliverySimRequest,
     IndelPredictRequest,
+    MultiplexAnalyzeRequest,
     OnTargetRequest,
     PrimeEditRequest,
     align_target,
+    analyze_multiplex_endpoint,
     batch_screen_endpoint,
     design_pegrna_endpoint,
     get_on_target_score,
@@ -27,11 +29,12 @@ from geneweaver.api.app import (
     simulate_base_edit_endpoint,
     simulate_delivery_endpoint,
 )
+from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
 from geneweaver.cuda.router import run_engine_speedup_race
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
-from geneweaver.web.styles import get_plotly_theme
+from geneweaver.web.styles import get_plotly_theme, render_simple_guide
 
 
 def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
@@ -65,6 +68,8 @@ def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
             res = batch_screen_endpoint(BatchScreenRequest(**payload))
         elif endpoint == "/api/v1/repair/predict":
             res = predict_repair_endpoint(IndelPredictRequest(**payload))
+        elif endpoint == "/api/v1/multiplex/analyze":
+            res = analyze_multiplex_endpoint(MultiplexAnalyzeRequest(**payload))
         else:
             res = simulate_delivery_endpoint(DeliverySimRequest(**payload))
 
@@ -81,14 +86,24 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
     """Renders Workspace 7: Exports, Interactive API Playground & Hardware/History."""
     pt = get_plotly_theme(is_light)
     sub_exp, sub_api, sub_hw = st.tabs([
-        "📄 Clinical Exports & Dossier",
-        "🌐 Interactive REST API Playground",
-        "⚡ Hardware Telemetry & Run History",
+        "📄 Download Reports & Lab Files" if is_simple else "📄 Clinical Exports & Dossier",
+        "🌐 Developer API Tester" if is_simple else "🌐 Interactive REST API Playground",
+        "⚡ Computer Speed & Scan History" if is_simple else "⚡ Hardware Telemetry & Run History",
     ])
 
     # ---------------- SUBTAB 1: EXPORTS ----------------
     with sub_exp:
         st.subheader("💾 Download Your Results & Clinical Dossier" if is_simple else "Exportable Clinical Deliverables & UCSC BED")
+        render_simple_guide(
+            is_simple,
+            "Which File Should I Download?",
+            "Pick the format that matches who you are sharing your results with:",
+            bullets=[
+                "<strong>Clinical PDF / TXT Dossier:</strong> Best for doctors, teachers, or written summaries.",
+                "<strong>CSV Report / PCR Primers:</strong> Opens in Excel; lists cut locations or lab DNA primer sequences.",
+                "<strong>UCSC BED:</strong> For scientists viewing tracks inside the UCSC Genome Browser.",
+            ],
+        )
         if st.session_state.scan_completed and st.session_state.df_hits is not None and len(st.session_state.df_hits) > 0:
             df = st.session_state.df_hits
             m = st.session_state.metrics
@@ -216,7 +231,12 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
 
     # ---------------- SUBTAB 2: INTERACTIVE API PLAYGROUND ----------------
     with sub_api:
-        st.subheader("🌐 Production REST API Playground & Client Code")
+        st.subheader("🌐 Developer API Playground (For Automated Lab Pipelines)" if is_simple else "🌐 Production REST API Playground & Client Code")
+        render_simple_guide(
+            is_simple,
+            "What is This Page For?",
+            "This tab is for software developers connecting GeneWeaver to hospital or research pipelines via JSON API calls. Beginners don't need to touch anything here — all the same features already work visually across the other tabs!",
+        )
         st.caption(
             "Test FastAPI endpoints directly from the UI and copy ready-to-run client snippets for Nextflow, Snakemake, or microservices."
         )
@@ -261,9 +281,17 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "desired_sequence": "T",
                 "pbs_length": 13,
             },
+            "/api/v1/multiplex/analyze": {
+                "targets": [
+                    {"label": "TRAC", "guide_seq": guide_20, "chromosome": "chr14", "cut_pos": 22547540, "pam_motif": "NGG"},
+                    {"label": "B2M", "guide_seq": "GGCCACGGAGCGAGACATCT", "chromosome": "chr15", "cut_pos": 44711560, "pam_motif": "NGG"},
+                ],
+                "nuclease_id": "hifi_cas9",
+                "is_dsb_nuclease": True,
+            },
             "/api/v1/delivery-sim": {
-                "cell_type": st.session_state.get("active_cell_type", "Hepatocytes (Liver)"),
-                "delivery_modality": st.session_state.get("active_delivery", "LNP (Lipid Nanoparticles)"),
+                "cell_type": st.session_state.get("active_cell_type", list(CELL_TYPE_PROFILES.keys())[0]),
+                "delivery_modality": st.session_state.get("active_delivery", list(DELIVERY_MODALITIES.keys())[0]),
                 "on_target_score": 85.0,
                 "high_risk_off_targets": 0,
             },

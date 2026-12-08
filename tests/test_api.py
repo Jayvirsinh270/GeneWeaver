@@ -302,5 +302,39 @@ def test_api_batch_screen_and_primer_qc():
     assert "primer_quality_tier" in p_res
 
 
+def test_api_multiplex_endpoints():
+    from geneweaver.api.app import (
+        MultiplexAnalyzeRequest,
+        MultiplexTargetItem,
+        analyze_multiplex_endpoint,
+        list_multiplex_cocktails,
+    )
+
+    cocktails = list_multiplex_cocktails()
+    assert "cart_triple_ko" in cocktails
+    assert "hbf_dual_reactivation" in cocktails
+
+    req_dsb = MultiplexAnalyzeRequest(
+        targets=[
+            MultiplexTargetItem(label="TRAC", guide_seq="AGAGTCTCTCAGCTGGTACA", chromosome="chr14", cut_pos=22547540),
+            MultiplexTargetItem(label="B2M", guide_seq="GGCCACGGAGCGAGACATCT", chromosome="chr15", cut_pos=44711560),
+        ],
+        nuclease_id="hifi_cas9",
+        is_dsb_nuclease=True,
+    )
+    res_dsb = analyze_multiplex_endpoint(req_dsb)
+    assert res_dsb["guide_count"] == 2
+    assert res_dsb["translocation_risk_index"] > 0
+
+    req_free = MultiplexAnalyzeRequest(
+        targets=req_dsb.targets,
+        nuclease_id="hifi_cas9",
+        is_dsb_nuclease=False,
+    )
+    res_free = analyze_multiplex_endpoint(req_free)
+    assert res_free["overall_safety_score"] > res_dsb["overall_safety_score"]
+
+
+
 
 

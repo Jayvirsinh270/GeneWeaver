@@ -8,6 +8,7 @@ import streamlit.components.v1 as components
 
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
 from geneweaver.web.structure_viewer import generate_3dmol_html
+from geneweaver.web.styles import render_simple_guide
 
 
 def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
@@ -17,9 +18,19 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
     if st.session_state.scan_completed and st.session_state.df_hits is not None and len(st.session_state.df_hits) > 0:
         df = st.session_state.df_hits
         st.subheader(
-            "🔍 Visual DNA Spell-Checker & Primer Designer"
+            "🔍 Visual DNA Spell-Checker & 3D Scissors Model"
             if is_simple
             else "Base-by-Base Nucleotide Mismatch, PCR Primers & 3D Structural Pocket"
+        )
+        render_simple_guide(
+            is_simple,
+            "DNA Letter-by-Letter Spell-Checker",
+            "Compare your 20-letter guide against any matched DNA spot in the genome.",
+            bullets=[
+                "<strong>Green letters (✓):</strong> Exact DNA match — the CRISPR scissors grip tightly here.",
+                "<strong>Red letters (✕):</strong> Typos/differences — typos near the right side (letters 11–20) usually block accidental cuts.",
+                "<strong>Purple letters (PAM):</strong> Required safety lock sequence sitting next to the target.",
+            ],
         )
 
         # Accessible Legend Card (Icon + Text + Color, never color alone)
@@ -202,8 +213,17 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
                 unsafe_allow_html=True,
             )
 
-        with st.expander("🔬 **Wet-Lab Experimental Validation: Automated PCR Primer Designer**", expanded=True):
-            st.caption("Matched PCR primer pair to amplify this specific genomic locus for T7E1 cleavage assay or deep NGS amplicon sequencing:")
+        with st.expander(
+            "🔬 **Lab Verification Tool: Starter DNA Pieces (PCR Primers)**"
+            if is_simple
+            else "🔬 **Wet-Lab Experimental Validation: Automated PCR Primer Designer**",
+            expanded=True,
+        ):
+            st.caption(
+                "Short DNA starter pairs scientists order to copy this exact DNA region in the lab and check if CRISPR made the edit:"
+                if is_simple
+                else "Matched PCR primer pair to amplify this specific genomic locus for T7E1 cleavage assay or deep NGS amplicon sequencing:"
+            )
             m_cur = st.session_state.get("metrics") or {}
             up_flank, down_flank = extract_flanking_from_fasta(
                 fasta_path=m_cur.get("fasta_target_path", ""),
@@ -252,8 +272,17 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
             pcr_df = pd.DataFrame(list(primer_set.pcr_protocol.items()), columns=["Step", "Condition"])
             st.table(pcr_df)
 
-        with st.expander("🧬 **3D Macromolecular Cas9 Cleavage Pocket Viewer (PDB: 4UN3)**", expanded=True):
-            st.caption("Interactive WebGL 3D model of the SpCas9 ribonucleoprotein complex showing steric mismatch clashes inside the catalytic pocket:")
+        with st.expander(
+            "🧬 **Interactive 3D Picture of the CRISPR Scissors Cutting DNA**"
+            if is_simple
+            else "🧬 **3D Macromolecular Cas9 Cleavage Pocket Viewer (PDB: 4UN3)**",
+            expanded=True,
+        ):
+            st.caption(
+                "Drag to rotate and scroll to zoom! This 3D molecule shows the Cas9 protein holding your DNA guide inside its cutting pocket."
+                if is_simple
+                else "Interactive WebGL 3D model of the SpCas9 ribonucleoprotein complex showing steric mismatch clashes inside the catalytic pocket:"
+            )
             mol_html = generate_3dmol_html(
                 target_guide=target_g,
                 locus_seq=locus_s,

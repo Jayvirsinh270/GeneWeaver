@@ -4,7 +4,7 @@ Centralizes Light ("Clinical Daylight Studio") and Dark ("Obsidian Bio-Slate")
 CSS design tokens, accessible focus rings, glassmorphic surfaces, and Plotly theme helpers.
 """
 
-from typing import Dict
+from typing import Dict, List, Optional
 import html
 import streamlit as st
 
@@ -931,6 +931,35 @@ def render_glass_card(title: str, body_html: str, accent_color: str = "") -> Non
             <div style="color: var(--text-secondary); font-size: 0.92rem; line-height: 1.55;">
                 {body_html}
             </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_simple_guide(
+    is_simple: bool,
+    title: str,
+    plain_summary: str,
+    bullets: Optional[List[str]] = None,
+) -> None:
+    """Renders a jargon-free, beginner-friendly explanation card exclusively in Simple Mode."""
+    if not is_simple:
+        return
+    bullet_html = ""
+    if bullets:
+        items = "".join(f"<li style='margin: 4px 0;'>{b}</li>" for b in bullets)
+        bullet_html = f"<ul style='margin: 8px 0 0 18px; padding: 0; color: var(--text-secondary); font-size: 0.92rem; line-height: 1.5;'>{items}</ul>"
+    st.markdown(
+        f"""
+        <div class="explainer-box" style="border-left: 4px solid var(--accent-teal);">
+            <div style="font-weight: 700; color: var(--accent-teal); font-size: 0.98rem; margin-bottom: 5px;">
+                🌱 Simple Guide · {html.escape(title)}
+            </div>
+            <div style="color: var(--text-primary); font-size: 0.94rem; line-height: 1.55;">
+                {plain_summary}
+            </div>
+            {bullet_html}
         </div>
         """,
         unsafe_allow_html=True,

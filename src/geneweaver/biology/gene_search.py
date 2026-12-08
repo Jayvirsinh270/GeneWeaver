@@ -174,7 +174,73 @@ GENE_DATABASE: Dict[str, TargetGeneEntry] = {
         clinical_summary="Dystrophin structural protein. Nonsense or frameshift mutations cause fatal progressive muscle wasting. Exon 51 skipping/reframing restores muscle sarcolemma.",
         therapeutic_phase="Clinical Phase 1/2",
         target_exon_sequence="TTTTTTTTTTTAAATAGATACCACACATAAATGTTTTTTAAAAGCATTTTTAAATTTTTTTTTTTTAGGTTCTTTCTACAGCTTTGAAATGTTACTGCTTGGTGAATGAAAAGAGAAAAGAGGTATTTTGGCCTTTGTTATACTTTTCTCTTCTCTTTCTTTCTTTTTTTCATTTCAGGGTAGGAAAGCCACATAGATTTTCTTTTACTTTAAGTTTTTCAGAGATCTTTTATCTTTCTTTCA"
-    )
+    ),
+    "PTEN": TargetGeneEntry(
+        gene_symbol="PTEN",
+        disease_indication="Cowden Syndrome & Solid Tumor Suppressor Loss",
+        chromosome="chr10",
+        locus_start=87863113,
+        locus_end=87971930,
+        strand="+",
+        clinical_summary="Phosphatase and tensin homolog tumor suppressor regulating PI3K/AKT survival signaling. Frequent diagnostic and base-editing benchmark locus.",
+        therapeutic_phase="Diagnostic Benchmark Target",
+        target_exon_sequence="ATGACAGCCATCATCAAAGAGATCGTTAGCAGAAACAAAAGGAGATATCAAGAGGATGGATTCGACTTAGACTTGACCTATATTTATCCAAACATTATTGCTATGGGATTTCCTGCAGAAAGACTTGAAGGCGTATACAGGAACAATATTGATGATGTAGTAAGGTTTTTGGATTCAAAGCATAAAAACCATTACAAGATATACAATCTTTGTGCTGAAAGACATTATGACACCGCCAAATTT"
+    ),
+    "SOD1": TargetGeneEntry(
+        gene_symbol="SOD1",
+        disease_indication="Amyotrophic Lateral Sclerosis (ALS - Familial SOD1)",
+        chromosome="chr21",
+        locus_start=31659622,
+        locus_end=31668931,
+        strand="+",
+        clinical_summary="Superoxide dismutase 1. Gain-of-function misfolding mutations (A4V, G93A) cause progressive motor neuron degeneration. AAV9-SaCas9 knockdown slows ALS progression.",
+        therapeutic_phase="Preclinical / Phase 1",
+        target_exon_sequence="ATGGCGACGAAGGCCGTGTGCGTGCTGAAGGGCGACGGCCCAGTGCAGGGCATCATCAATTTCGAGCAGAAGGAAAGTAATGGACCAGTGAAGGTGTGGGGAAGCATTAAAGGACTGACTGAAGGCCTGCATGGATTCCATGTTCATGAGTTTGGAGATAATACAGCAGGCTGTACCAGTGCAGGTCCACACTTCAATCCTCTATCCAGAAAACACGGTGGGCCAAAGGATGAAGAGAGGCATG"
+    ),
+    "CCR5": TargetGeneEntry(
+        gene_symbol="CCR5",
+        disease_indication="HIV-1 Resistance (CCR5-Delta32 Mimetic Knockout)",
+        chromosome="chr3",
+        locus_start=46370142,
+        locus_end=46376206,
+        strand="+",
+        clinical_summary="C-C chemokine receptor type 5. Essential co-receptor for R5-tropic HIV-1 entry into CD4+ T-cells and HSCs. Knockout confers functional resistance.",
+        therapeutic_phase="Phase 1/2 Ex-Vivo HSC",
+        target_exon_sequence="ATGGATTATCAAGTGTCAAGTCCAATCTATGACATCAATTATTATACATCGGAGCCCTGCCAAAAAATCAATGTGAAGCAAATCGCAGCCCGCCTCCTGCCTCCGCTCTACTCACTGGTGTTCATCTTTGGTTTTGTGGGCAACATGCTGGTCATCCTCATCCTGATAAACTGCAAAAGGCTGAAGAGCATGACTGACATCTACCTGCTCAACCTGGCCATCTCTGACCTGTTTTTCCTTCT"
+    ),
+    "KRAS": TargetGeneEntry(
+        gene_symbol="KRAS",
+        disease_indication="Pancreatic & Colorectal Carcinoma (KRAS G12D/G12V)",
+        chromosome="chr12",
+        locus_start=25205246,
+        locus_end=25250936,
+        strand="-",
+        clinical_summary="KRAS GTPase proto-oncogene. Codon 12/13 hotspot missense mutations lock KRAS in active GTP-bound signaling across pancreatic and lung adenocarcinomas.",
+        therapeutic_phase="Preclinical Precision Oncology",
+        target_exon_sequence="ATGACTGAATATAAACTTGTGGTAGTTGGAGCTGGTGGCGTAGGCAAGAGTGCCTTGACGATACAGCTAATTCAGAATCATTTTGTGGACGAATATGATCCAACAATAGAGGATTCCTACAGGAAGCAAGTAGTAATTGATGGAGAAACCTGTCTCTTGGATATTCTCGACACAGCAGGTCAAGAGGAGTACAGTGCAATGAGGGACCAGTACATGAGGACTGGGGAGGGCTTTCTTTGTGTATTT"
+    ),
+    "TRAC": TargetGeneEntry(
+        gene_symbol="TRAC",
+        disease_indication="Allogeneic CAR-T Cell Therapy (TCR Alpha Constant)",
+        chromosome="chr14",
+        locus_start=22547506,
+        locus_end=22552132,
+        strand="+",
+        clinical_summary="T-cell receptor alpha constant chain. Knocking out TRAC prevents Graft-versus-Host Disease (GvHD) and allows targeted CAR knock-in into the endogenous locus.",
+        therapeutic_phase="Phase 2/3 Clinical CAR-T",
+        target_exon_sequence="ATATCCAGAACCCTGACCCTGCCGTGTACCAGCTGAGAGACTCTAAATCCAGTGACAAGTCTGTCTGCCTATTCACCGATTTTGATTCTCAAACAAATGTGTCACAAAGTAAGGATTCTGATGTGTATATCACAGACAAAACTGTGCTAGACATGAGGTCTATGGACTTCAAGAGCAACAGTGCTGTGGCCTGGAGCAACAAATCTGACTTTGCATGTGCAAACGCCTTCAACAACAGCATTATT"
+    ),
+    "B2M": TargetGeneEntry(
+        gene_symbol="B2M",
+        disease_indication="Universal Allogeneic Cell Therapy (MHC Class I Knockout)",
+        chromosome="chr15",
+        locus_start=44711477,
+        locus_end=44718877,
+        strand="+",
+        clinical_summary="Beta-2 microglobulin subunit of MHC Class I. Disrupting B2M prevents host CD8+ T-cell rejection of allogeneic CAR-T or iPSC-derived therapeutic cells.",
+        therapeutic_phase="Phase 1/2 Clinical CAR-T",
+        target_exon_sequence="ATGTCTCGCTCCGTGGCCTTAGCTGTGCTCGCGCTACTCTCTCTTTCTGGCCTGGAGGCTATCCAGCGTACTCCAAAGATTCAGGTTTACTCACGTCATCCAGCAGAGAATGGAAAGTCAAATTTCCTGAATTGCTATGTGTCTGGGTTTCATCCATCCGACATTGAAGTTGACTTACTGAAGAATGGAGAGAGAATTGAAAAAGTGGAGCATTCAGACTTGTCTTTCAGCAAGGACTGGTCTT"
+    ),
 }
 
 

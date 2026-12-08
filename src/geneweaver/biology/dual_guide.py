@@ -6,8 +6,8 @@ and virtual agarose gel electrophoresis amplicon migration.
 """
 
 import math
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, List
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
 

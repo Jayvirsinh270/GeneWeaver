@@ -5,7 +5,7 @@ and Cas9 intracellular exposure duration to calculate FDA IND Preclinical Feasib
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List
 
 
 @dataclass
@@ -65,7 +65,7 @@ CELL_TYPE_PROFILES: Dict[str, Dict[str, float]] = {
 }
 
 # Delivery Modality Kinetics
-DELIVERY_MODALITIES: Dict[str, Dict[str, any]] = {
+DELIVERY_MODALITIES: Dict[str, Dict[str, Any]] = {
     "Lipid Nanoparticles (LNP - Cas9 mRNA + sgRNA)": {
         "base_efficiency": 88.0,
         "persistence_hours": "18 - 24 Hours",

@@ -18,26 +18,47 @@ from geneweaver.biology.epigenetic import (
     generate_promoter_window_profile,
     get_clinical_epigenetic_presets,
 )
+from geneweaver.biology.multiplex import (
+    MultiplexTargetInput,
+    analyze_multiplex_panel,
+    get_multiplex_clinical_cocktails,
+)
+from geneweaver.biology.nucleases import get_supported_nucleases
 from geneweaver.web.gel_visualizer import build_virtual_gel_plot
-from geneweaver.web.styles import get_plotly_theme, render_banner
+from geneweaver.web.styles import get_plotly_theme, render_banner, render_simple_guide
 
 
-def render_dual_epigenetic_workspace(is_light: bool) -> None:
-    """Renders Workspace 5: Dual-Guide Excision & Epigenetic Transcriptional Modulation."""
+def render_dual_epigenetic_workspace(is_light: bool, is_simple: bool = False) -> None:
+    """Renders Workspace 5: Dual-Guide Excision, Epigenetic Modulation & Multiplex Translocation Audit."""
     theme_mode = "light" if is_light else "dark"
     pt = get_plotly_theme(is_light)
 
-    sub_dual, sub_epi = st.tabs([
-        "✂️ Dual-Guide Excision & Virtual Gel",
-        "🎛️ Epigenetic CRISPRa / CRISPRi Modulation",
+    sub_dual, sub_epi, sub_mux = st.tabs([
+        "✂️ Cut Out a DNA Stretch & Virtual Gel" if is_simple else "✂️ Dual-Guide Excision & Virtual Gel",
+        "🎛️ Turn Genes Up or Down (No Cuts)" if is_simple else "🎛️ Epigenetic CRISPRa / CRISPRi Modulation",
+        "🧬 Multi-Gene Mix Safety Check" if is_simple else "🧬 Multiplex & Translocation Audit",
     ])
 
     # ---------------- SUBTAB 1: DUAL-GUIDE EXCISION ----------------
     with sub_dual:
-        st.subheader("✂️ Dual-Guide Genomic Excision & Paired Nickase (D10A) Architect")
+        st.subheader(
+            "✂️ Snip Out a Faulty DNA Section (Two-Guide Deletion)"
+            if is_simple
+            else "✂️ Dual-Guide Genomic Excision & Paired Nickase (D10A) Architect"
+        )
         st.caption(
-            "Simulate coordinated dual-guide excision for exon skipping (e.g. DMD Exon 51), oncogene deletion, "
-            "or viral provirus removal. Evaluates deletion vs inversion kinetics, paired D10A nickase offsets, and renders a virtual agarose gel."
+            "Uses two CRISPR guides at once to remove a broken gene segment (for example, exon skipping in Duchenne muscular dystrophy), then simulates the lab gel test."
+            if is_simple
+            else "Simulate coordinated dual-guide excision for exon skipping (e.g. DMD Exon 51), oncogene deletion, or viral provirus removal. Evaluates deletion vs inversion kinetics, paired D10A nickase offsets, and renders a virtual agarose gel."
+        )
+        render_simple_guide(
+            is_simple,
+            "How to Read the Virtual Gel",
+            "Think of the agarose gel as a size sorting ladder: smaller pieces of DNA travel farther down toward the bottom.",
+            bullets=[
+                "<strong>Top Band (Untreated):</strong> Full-length original DNA before cutting.",
+                "<strong>Lower Band (Edited):</strong> Shorter DNA piece — proves the faulty chunk was successfully removed!",
+            ],
         )
 
         st.markdown("##### 🧬 Load Clinical Excision Benchmark")
@@ -151,10 +172,20 @@ def render_dual_epigenetic_workspace(is_light: bool) -> None:
 
     # ---------------- SUBTAB 2: EPIGENETIC MODULATION ----------------
     with sub_epi:
-        st.subheader("🎛️ Epigenetic Transcriptional Modulation Studio (CRISPRa & CRISPRi)")
+        st.subheader(
+            "🎛️ Gene Volume Knob: Turn Genes ON or OFF Without Cutting DNA"
+            if is_simple
+            else "🎛️ Epigenetic Transcriptional Modulation Studio (CRISPRa & CRISPRi)"
+        )
         st.caption(
-            "Precision gene activation (dCas9-VPR, SunTag, SAM) or epigenetic silencing (dCas9-KRAB, KRAB-MeCP2) "
-            "without double-stranded DNA breaks. Models promoter distance attenuation relative to the Transcription Start Site (TSS)."
+            "Uses deactivated Cas9 (cannot cut DNA!) carrying a molecular 'booster' (CRISPRa) or 'dimmer' (CRISPRi) right next to a gene's start switch (TSS)."
+            if is_simple
+            else "Precision gene activation (dCas9-VPR, SunTag, SAM) or epigenetic silencing (dCas9-KRAB, KRAB-MeCP2) without double-stranded DNA breaks. Models promoter distance attenuation relative to the Transcription Start Site (TSS)."
+        )
+        render_simple_guide(
+            is_simple,
+            "Booster vs. Dimmer (Reversible Control)",
+            "Because DNA is never cut here, it is much gentler on cells — placement near the gene's 'ON switch' (0 bp TSS) controls how strong the effect is.",
         )
 
         st.markdown("##### 📌 Clinical Benchmarks (Epigenetic Activation & Silencing)")
@@ -346,3 +377,189 @@ def render_dual_epigenetic_workspace(is_light: bool) -> None:
                 st.caption(f"💡 {note}")
         else:
             st.warning("Enter a 20-nucleotide guide spacer sequence to model epigenetic modulation.")
+
+    # ---------------- SUBTAB 3: MULTIPLEX & TRANSLOCATION AUDIT ----------------
+    with sub_mux:
+        st.subheader(
+            "🧬 Multi-Gene Mix Safety Check (Translocation Risk)"
+            if is_simple
+            else "🧬 Multiplex Guide Compatibility & Translocation Risk Analyzer"
+        )
+        st.caption(
+            "When editing multiple genes in the same cell (e.g., CAR-T cancer therapy), simultaneous cuts can accidentally swap chromosome arms. Check if your guide mix is safe below!"
+            if is_simple
+            else "Evaluate simultaneous multi-locus editing cocktails (e.g. Allogeneic CAR-T TRAC + B2M + PDCD1) for reciprocal chromosomal translocations, steric Cas9 collisions, spacer heterodimers, and AAV cargo capacity."
+        )
+        render_simple_guide(
+            is_simple,
+            "What is a Chromosomal Translocation?",
+            "If two chromosomes are broken at the same moment, the cell's repair crew can glue Piece A onto Chromosome B by mistake.",
+            bullets=[
+                "<strong>Green matrix cells (Low score):</strong> Safe combination.",
+                "<strong>Red matrix cells (High score):</strong> High chromosome-swap danger — try turning on the <strong>DSB-Free Mode</strong> switch to avoid breaks!",
+            ],
+        )
+
+        cocktails = get_multiplex_clinical_cocktails()
+        if "mux_cocktail_key" not in st.session_state:
+            st.session_state.mux_cocktail_key = "cart_triple_ko"
+
+        ck_cols = st.columns(3)
+        ck_buttons = [
+            (0, "🛡️ CAR-T Triple KO (TRAC+B2M+PDCD1)", "cart_triple_ko"),
+            (1, "🩸 Dual HbF (BCL11A+HBG1)", "hbf_dual_reactivation"),
+            (2, "⚠️ Cis Steric Audit (HBB Exon 1)", "cis_steric_hbb"),
+        ]
+        for c_idx, c_lbl, c_key in ck_buttons:
+            if ck_cols[c_idx].button(c_lbl, width="stretch", key=f"btn_mux_{c_key}"):
+                st.session_state.mux_cocktail_key = c_key
+                sel_c = cocktails[c_key]
+                st.session_state.mux_targets_text = "\n".join(
+                    f"{t['label']},{t['guide_seq']},{t['chromosome']},{t['cut_pos']},{t['pam_motif']}"
+                    for t in sel_c["targets"]
+                )
+                st.rerun()
+
+        active_ck = cocktails[st.session_state.mux_cocktail_key]
+        if "mux_targets_text" not in st.session_state:
+            st.session_state.mux_targets_text = "\n".join(
+                f"{t['label']},{t['guide_seq']},{t['chromosome']},{t['cut_pos']},{t['pam_motif']}"
+                for t in active_ck["targets"]
+            )
+
+        st.info(f"**Active Clinical Regimen:** {active_ck['title']} — *{active_ck['clinical_context']}*")
+
+        nuc_dict = get_supported_nucleases()
+        nuc_keys = list(nuc_dict.keys())
+        mx_c1, mx_c2 = st.columns([2.2, 1])
+        with mx_c1:
+            mux_csv = st.text_area(
+                "Cocktail Targets (Label, Guide, Chromosome, Cut_Position, PAM — one per line)",
+                height=120,
+                key="mux_targets_text",
+            )
+        with mx_c2:
+            dflt_nuc = active_ck.get("nuclease_id", "sp_cas9")
+            mux_nuc = st.selectbox(
+                "Multiplex Endonuclease",
+                options=nuc_keys,
+                index=nuc_keys.index(dflt_nuc) if dflt_nuc in nuc_keys else 0,
+                format_func=lambda k: nuc_dict[k].name,
+                key="mux_nuc_select",
+            )
+            mux_dsb_free = st.toggle(
+                "🛡️ DSB-Free Mode (Base/Prime/Nickase)",
+                value=False,
+                help="Models translocation suppression when avoiding double-stranded breaks.",
+                key="mux_dsb_free_toggle",
+            )
+
+        parsed_targets = []
+        parse_errors = []
+        for idx_line, raw_line in enumerate(mux_csv.splitlines()):
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 2:
+                parse_errors.append(f"Line {idx_line + 1}: expected `Label, GuideSeq, Chrom, Pos, PAM`")
+                continue
+            lbl = parts[0]
+            g_seq = parts[1].upper()
+            chrom = parts[2] if len(parts) >= 3 and parts[2] else "chr1"
+            try:
+                c_pos = int(parts[3]) if len(parts) >= 4 and parts[3] else 1_000_000
+            except ValueError:
+                c_pos = 1_000_000
+            pam = parts[4] if len(parts) >= 5 and parts[4] else nuc_dict[mux_nuc].canonical_pam
+            parsed_targets.append(MultiplexTargetInput(label=lbl, guide_seq=g_seq, chromosome=chrom, cut_pos=c_pos, pam_motif=pam))
+
+        for err in parse_errors:
+            st.warning(err)
+
+        if len(parsed_targets) >= 2:
+            try:
+                mux_rep = analyze_multiplex_panel(
+                    targets=parsed_targets,
+                    nuclease_id=mux_nuc,
+                    is_dsb_nuclease=not mux_dsb_free,
+                )
+                st.session_state.last_multiplex_report = mux_rep
+
+                mm1, mm2, mm3, mm4 = st.columns(4)
+                with mm1:
+                    st.metric(
+                        "Cocktail Safety Score",
+                        f"{mux_rep.overall_safety_score}/100",
+                        delta=mux_rep.overall_risk_tier,
+                        delta_color="normal" if mux_rep.overall_safety_score >= 70 else "inverse",
+                    )
+                with mm2:
+                    st.metric(
+                        "Translocation Hazard",
+                        f"{mux_rep.translocation_risk_index}/100",
+                        delta="DSB Mode" if mux_rep.is_dsb_nuclease else "DSB-Free Mode",
+                        delta_color="inverse" if mux_rep.translocation_risk_index >= 60 else "normal",
+                    )
+                with mm3:
+                    st.metric(
+                        "Thermodynamic Tm Spread",
+                        f"{mux_rep.tm_spread_c}°C",
+                        delta=f"Mean GC: {mux_rep.gc_mean_pct}%",
+                    )
+                with mm4:
+                    st.metric(
+                        "All-In-One Cargo Size",
+                        f"{mux_rep.estimated_payload_kb} kb",
+                        delta="Single AAV OK" if mux_rep.aav_packaging_feasible else ">4.7 kb (LNP/RNP)",
+                        delta_color="normal" if mux_rep.aav_packaging_feasible else "off",
+                    )
+
+                banner_var = "success" if mux_rep.translocation_risk_index < 30 else ("warn" if mux_rep.translocation_risk_index < 60 else "danger")
+                render_banner(
+                    banner_var,
+                    f"Multiplex Audit Verdict: {mux_rep.overall_risk_tier}",
+                    "<br>".join(f"• {rec}" for rec in mux_rep.mitigation_recommendations),
+                )
+
+                fig_heat = go.Figure(
+                    data=go.Heatmap(
+                        z=mux_rep.pairwise_matrix,
+                        x=mux_rep.pairwise_labels,
+                        y=mux_rep.pairwise_labels,
+                        colorscale=[[0.0, "#059669"], [0.45, "#F59E0B"], [1.0, "#E11D48"]],
+                        zmin=0,
+                        zmax=100,
+                        text=[[f"{val:.0f}" for val in row] for row in mux_rep.pairwise_matrix],
+                        texttemplate="%{text}",
+                        hovertemplate="%{y} × %{x}<br>Pairwise Hazard: %{z:.1f}/100<extra></extra>",
+                    )
+                )
+                fig_heat.update_layout(
+                    title="Pairwise Translocation, Steric & Heterodimer Hazard Matrix (0–100)",
+                    template=pt["template"],
+                    paper_bgcolor=pt["paper_bgcolor"],
+                    plot_bgcolor=pt["plot_bgcolor"],
+                    font=dict(color=pt["font_color"]),
+                    height=340,
+                    margin=dict(l=40, r=20, t=50, b=40),
+                )
+                st.plotly_chart(fig_heat, width="stretch")
+
+                pair_df = pd.DataFrame([
+                    {
+                        "Pair": pr.pair_label,
+                        "Interaction_Type": pr.interaction_type,
+                        "Hazard_Score": pr.translocation_risk_score,
+                        "Risk_Tier": pr.risk_tier,
+                        "Dimer_Overlap_bp": pr.dimer_complementarity_bp,
+                        "Cis_Distance_bp": pr.steric_distance_bp if pr.steric_distance_bp is not None else "Inter-Chrom",
+                        "Rationale": pr.rationale,
+                    }
+                    for pr in mux_rep.pairwise_risks
+                ])
+                st.dataframe(pair_df, width="stretch", hide_index=True)
+            except ValueError as exc:
+                st.error(f"Multiplex validation error: {exc}")
+        else:
+            st.info("Provide at least 2 valid target lines to compute multiplex compatibility.")

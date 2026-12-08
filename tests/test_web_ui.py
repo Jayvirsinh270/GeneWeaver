@@ -134,3 +134,59 @@ def test_batch_guide_screener_and_dark_safety_render():
     assert len(report.results) >= 2
     assert report.top_lead is not None
 
+
+def test_multiplex_audit_base_profile_and_repair_lab_sync():
+    at = AppTest.from_file(APP_PATH, default_timeout=20)
+    at.run()
+
+    # Check Base Editing Activity Profile chart in Workspace 4
+    at.segmented_control(key="workspace_nav").set_value("🎯 Base & Prime").run()
+    assert not at.exception
+
+    # Check Multiplex & Translocation Audit in Workspace 5
+    at.segmented_control(key="workspace_nav").set_value("✂️ Dual & Epi").run()
+    assert not at.exception
+    mux_dsb = at.session_state["last_multiplex_report"]
+    assert mux_dsb is not None
+    assert mux_dsb.is_dsb_nuclease is True
+
+    at.toggle(key="mux_dsb_free_toggle").set_value(True).run()
+    assert not at.exception
+    mux_free = at.session_state["last_multiplex_report"]
+    assert mux_free.is_dsb_nuclease is False
+    assert mux_free.overall_safety_score > mux_dsb.overall_safety_score
+
+    # Check Repair & FASTQ Lab auto-sync & CSV download in Workspace 6
+    at.segmented_control(key="workspace_nav").set_value("🧪 Repair & FASTQ").run()
+    assert not at.exception
+    assert at.session_state["last_indel_prediction"] is not None
+
+
+def test_simple_mode_renders_all_workspaces_with_plain_guides():
+    at = AppTest.from_file(APP_PATH, default_timeout=25)
+    at.run()
+    assert not at.exception
+
+    # Switch into Beginner / Simple Mode
+    at.segmented_control(key="ui_mode_seg").set_value("🌱 Simple").run()
+    assert not at.exception
+    assert "Simple" in at.session_state["ui_mode"]
+
+    workspaces = [
+        "📊 Safety Scan",
+        "🔬 DNA & 3D",
+        "✨ Optimizer",
+        "🎯 Base & Prime",
+        "✂️ Dual & Epi",
+        "🧪 Repair & FASTQ",
+        "🩺 Patient VCF",
+        "📦 Exports & API",
+    ]
+    for ws in workspaces:
+        at.segmented_control(key="workspace_nav").set_value(ws).run()
+        assert not at.exception, f"Simple Mode error in workspace {ws}: {at.exception}"
+        md_joined = "\n".join(el.value for el in at.markdown)
+        assert "Simple Guide" in md_joined, f"Expected plain-English Simple Guide card in workspace {ws}"
+
+
+

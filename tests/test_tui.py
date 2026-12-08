@@ -36,3 +36,29 @@ def test_app_instantiation():
     app = GeneWeaverApp(target_guide="GAGTCCGAGCAGAAGAAGAA")
     assert app.TITLE is not None
     assert app.target_guide == "GAGTCCGAGCAGAAGAAGAA"
+
+
+def test_tui_filter_and_fasta_scan(tmp_path):
+    guide = "GAGTCCGAGCAGAAGAAGAA"
+    fasta = tmp_path / "tui_scan.fa"
+    fasta.write_text(
+        f">chr1\n{'ACGT' * 15}{guide}AGG{'TTTT' * 15}A{guide[1:]}AGG{'CCCC' * 15}AAA{guide[3:]}AGG\n",
+        encoding="utf-8",
+    )
+    app = GeneWeaverApp(target_guide=guide, fasta_path=str(fasta))
+    found = app.run_fasta_scan()
+    assert found >= 2
+    assert app.total_bp > 100
+
+    all_hits = app.filtered_candidates()
+    app.action_cycle_filter()
+    assert app.risk_filter == "HIGH_RISK"
+    high_only = app.filtered_candidates()
+    assert all(h.risk_tier == "HIGH_RISK" for h in high_only)
+    assert len(high_only) <= len(all_hits)
+
+    app.action_cycle_filter()
+    assert app.risk_filter == "MODERATE+"
+    app.action_cycle_filter()
+    assert app.risk_filter == "ALL"
+

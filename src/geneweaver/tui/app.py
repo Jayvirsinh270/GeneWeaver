@@ -6,6 +6,7 @@ Displays real-time NVML GPU hardware dials, chunking progress, and color-coded D
 
 import asyncio
 import csv
+import os
 from typing import List, Optional
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -126,6 +127,8 @@ class GeneWeaverApp(App):
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("space", "toggle_pause", "Pause/Resume"),
+        ("f", "cycle_filter", "Filter Risk"),
+        ("r", "run_scan", "Scan FASTA"),
         ("e", "export_csv", "Export CSV"),
     ]
 
@@ -167,20 +170,26 @@ class GeneWeaverApp(App):
     scanned_bp = reactive(0)
     total_bp = reactive(1_000_000)
     is_paused = reactive(False)
+    risk_filter = reactive("ALL")
+
+    _FILTER_MODES = ("ALL", "HIGH_RISK", "MODERATE+")
 
     def __init__(
         self,
         target_guide: str = "GAGTCCGAGCAGAAGAAGAA",
         pam_motif: str = "NGG",
         export_path: str = "geneweaver_export.csv",
+        fasta_path: str = "data/benchmark_1000000_bp.fa",
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.target_guide = target_guide
         self.pam_motif = pam_motif
         self.export_path = export_path
+        self.fasta_path = fasta_path
         self.monitor = HardwareMonitor(device_ids=[0, 1])
         self.candidates: List[OffTargetHit] = []
+        self.visible_candidates: List[OffTargetHit] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -212,30 +221,93 @@ class GeneWeaverApp(App):
             OffTargetHit("chrX", 49182340, "(+)", 3, "TAGTCCGAGCAGTAGAAGAAAGG", 0.114, "LOW_RISK"),
         ]
         self.candidates = sample_hits
-        for h in sample_hits:
-            table.add_row(
-                f"{h.chrom_name}:{h.global_pos:,}",
-                h.strand,
-                h.bulge_type,
-                str(h.mismatches),
-                f"{h.hsu_score:.4f}",
-                h.risk_tier,
-                h.sequence,
-            )
+        self._apply_filter_and_refresh_table()
 
         inspector = self.query_one(AlignmentVisualizer)
         inspector.target_guide = self.target_guide
         inspector.pam_motif = self.pam_motif
-        inspector.selected_hit = sample_hits[0]
 
         self.run_worker(self._telemetry_worker, thread=True)
+
+    def filtered_candidates(self) -> List[OffTargetHit]:
+        """Returns candidates matching the active risk filter."""
+        if self.risk_filter == "HIGH_RISK":
+            return [h for h in self.candidates if h.risk_tier == "HIGH_RISK"]
+        if self.risk_filter == "MODERATE+":
+            return [h for h in self.candidates if h.risk_tier in ("HIGH_RISK", "MODERATE_RISK")]
+        return list(self.candidates)
+
+    def _apply_filter_and_refresh_table(self) -> None:
+        """Populates the DataTable with filtered hits and updates the AlignmentVisualizer."""
+        self.visible_candidates = self.filtered_candidates()
+        try:
+            table = self.query_one(DataTable)
+            table.clear()
+            for h in self.visible_candidates:
+                table.add_row(
+                    f"{h.chrom_name}:{h.global_pos:,}",
+                    h.strand,
+                    h.bulge_type,
+                    str(h.mismatches),
+                    f"{h.hsu_score:.4f}",
+                    h.risk_tier,
+                    h.sequence,
+                )
+            inspector = self.query_one(AlignmentVisualizer)
+            inspector.selected_hit = self.visible_candidates[0] if self.visible_candidates else None
+            label = self.query_one("#progress_label", Label)
+            label.update(
+                f"[bold white]Alignment Candidates[/bold white] · "
+                f"Showing [cyan]{len(self.visible_candidates)}[/cyan]/{len(self.candidates)} "
+                f"(Filter: [yellow]{self.risk_filter}[/yellow])"
+            )
+        except Exception:
+            pass
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         """When user clicks or presses Enter on a row, update DNA inspector."""
         row_idx = event.cursor_row
-        if 0 <= row_idx < len(self.candidates):
+        if 0 <= row_idx < len(self.visible_candidates):
             inspector = self.query_one(AlignmentVisualizer)
-            inspector.selected_hit = self.candidates[row_idx]
+            inspector.selected_hit = self.visible_candidates[row_idx]
+
+    def run_fasta_scan(self, fasta_path: Optional[str] = None, max_mismatches: int = 4) -> int:
+        """Runs an EngineRouter scan against `fasta_path` and loads discovered hits into `self.candidates`."""
+        target_fa = fasta_path or self.fasta_path
+        if not target_fa or not os.path.exists(target_fa):
+            return 0
+        from geneweaver.cuda.router import EngineRouter
+        from geneweaver.parser.fasta_streamer import FastaStreamer
+
+        streamer = FastaStreamer(chunk_size=250_000, overlap_bp=max(24, len(self.target_guide) + len(self.pam_motif)))
+        res = EngineRouter.align_stream(
+            streamer=streamer,
+            fasta_path=target_fa,
+            target_guide=self.target_guide,
+            pam_motif=self.pam_motif,
+            max_mismatches=max_mismatches,
+        )
+        res.hits.sort(key=lambda h: h.hsu_score, reverse=True)
+        self.candidates = res.hits[:200]
+        self.total_bp = res.metrics.total_base_pairs
+        self.scanned_bp = res.metrics.total_base_pairs
+        self._apply_filter_and_refresh_table()
+        try:
+            self.query_one("#main_progress", ProgressBar).update(total=100, progress=100)
+        except Exception:
+            pass
+        return len(self.candidates)
+
+    def action_cycle_filter(self) -> None:
+        """Cycles the active risk filter between ALL, HIGH_RISK, and MODERATE+."""
+        idx = self._FILTER_MODES.index(self.risk_filter) if self.risk_filter in self._FILTER_MODES else 0
+        self.risk_filter = self._FILTER_MODES[(idx + 1) % len(self._FILTER_MODES)]
+        self._apply_filter_and_refresh_table()
+
+    def action_run_scan(self) -> None:
+        """Executes a live scan against the configured FASTA path."""
+        count = self.run_fasta_scan()
+        self.notify(f"Scanned {self.fasta_path}: loaded {count} hit(s).", title="FASTA Scan Complete")
 
     async def _telemetry_worker(self) -> None:
         """Continuous background thread updating GPU gauges."""

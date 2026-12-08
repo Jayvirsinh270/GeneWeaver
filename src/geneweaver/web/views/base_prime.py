@@ -2,6 +2,7 @@
 Workspace 4: Base Editing (CBE / ABE) & Prime Editing (pegRNA) Studio.
 """
 
+import plotly.graph_objects as go
 import streamlit as st
 
 from geneweaver.biology.base_editor import (
@@ -9,21 +10,38 @@ from geneweaver.biology.base_editor import (
     simulate_base_editing,
     design_pegrna,
 )
+from geneweaver.web.styles import get_plotly_theme, render_simple_guide
 
 
-def render_base_prime_workspace(raw_guide: str) -> None:
+def render_base_prime_workspace(raw_guide: str, is_light: bool = True, is_simple: bool = False) -> None:
     """Renders Workspace 4: Precision Base Editing and Prime Editing pegRNA Architect."""
+    pt = get_plotly_theme(is_light)
     sub_base, sub_prime = st.tabs([
-        "🎯 Base Editing Window & Bystander Simulator",
-        "🧬 Prime Editing pegRNA Architect",
+        "🎯 Single-Letter DNA Pencil (Base Edit)" if is_simple else "🎯 Base Editing Window & Bystander Simulator",
+        "🧬 Search-and-Replace DNA Editor (Prime)" if is_simple else "🧬 Prime Editing pegRNA Architect",
     ])
 
     # ---------------- SUBTAB 1: BASE EDITING ----------------
     with sub_base:
-        st.subheader("🎯 Precision Base Editing (CBE & ABE) & Bystander Mutation Simulator")
+        st.subheader(
+            "🎯 Swap One DNA Letter Gently (Without Cutting DNA in Half)"
+            if is_simple
+            else "🎯 Precision Base Editing (CBE & ABE) & Bystander Mutation Simulator"
+        )
         st.caption(
-            "Model Cytosine (C·G → T·A) and Adenine (A·T → G·C) deamination windows without double-stranded breaks. "
-            "Detects accidental bystander mutations within the protospacer activity window."
+            "Base Editors work like a pencil and eraser on a single letter (C→T or A→G) with zero full DNA breaks. "
+            "Check below whether nearby letters inside the active window might accidentally swap too ('Bystanders')."
+            if is_simple
+            else "Model Cytosine (C·G → T·A) and Adenine (A·T → G·C) deamination windows without double-stranded breaks. Detects accidental bystander mutations within the protospacer activity window."
+        )
+        render_simple_guide(
+            is_simple,
+            "What is a Bystander Mutation?",
+            "Imagine erasing one typo with a slightly wide eraser: if two identical letters sit side-by-side inside the purple zone, both may change.",
+            bullets=[
+                "<strong>Emerald (TARGET):</strong> The letter you want to change.",
+                "<strong>Red (BYSTAND):</strong> Nearby neighbor letter that might change unintentionally (0 bystanders is cleanest!).",
+            ],
         )
 
         be_col1, be_col2, be_col3 = st.columns([1, 2, 1])
@@ -60,25 +78,24 @@ def render_base_prime_workspace(raw_guide: str) -> None:
             m_be1, m_be2, m_be3, m_be4 = st.columns(4)
             with m_be1:
                 st.metric(
-                    "Primary Edit Conversion",
+                    "Chance Target Letter Changes" if is_simple else "Primary Edit Conversion",
                     f"{be_res.predicted_on_target_efficiency_pct}%",
                     delta=f"{be_res.target_base} → {be_res.converted_base}",
                 )
             with m_be2:
                 p_delta = (
-                    "High Purity"
-                    if be_res.product_purity_score_pct >= 85
-                    else ("Moderate" if be_res.product_purity_score_pct >= 50 else "Heterogeneous")
+                    "Very Clean" if (is_simple and be_res.product_purity_score_pct >= 85)
+                    else ("High Purity" if be_res.product_purity_score_pct >= 85 else ("Moderate" if be_res.product_purity_score_pct >= 50 else "Mixed Edits"))
                 )
-                st.metric("Product Purity Score", f"{be_res.product_purity_score_pct}%", delta=p_delta)
+                st.metric("Clean Edit Purity" if is_simple else "Product Purity Score", f"{be_res.product_purity_score_pct}%", delta=p_delta)
             with m_be3:
                 b_color = "normal" if be_res.bystander_count == 0 else ("off" if be_res.bystander_count == 1 else "inverse")
-                st.metric("Bystander Mutations", f"{be_res.bystander_count}", delta=be_res.bystander_risk_tier, delta_color=b_color)
+                st.metric("Unintended Neighbor Swaps" if is_simple else "Bystander Mutations", f"{be_res.bystander_count}", delta=be_res.bystander_risk_tier, delta_color=b_color)
             with m_be4:
                 st.metric(
-                    "Editing Activity Window",
-                    f"nt {be_res.window_range[0]}–{be_res.window_range[1]}",
-                    delta="In Window" if be_res.is_target_in_window else "Outside Window",
+                    "Pencil Active Zone" if is_simple else "Editing Activity Window",
+                    f"Letters {be_res.window_range[0]}–{be_res.window_range[1]}" if is_simple else f"nt {be_res.window_range[0]}–{be_res.window_range[1]}",
+                    delta="Inside Zone" if (is_simple and be_res.is_target_in_window) else ("In Window" if be_res.is_target_in_window else "Outside Zone"),
                 )
 
             tiles_be = ""
@@ -116,6 +133,61 @@ def render_base_prime_workspace(raw_guide: str) -> None:
             st.markdown(f"**Biophysical Verdict:** {be_res.biophysical_verdict}")
             st.info(f"💡 **Clinical Guidance:** {be_res.remediation_guidance}")
 
+            # Position-by-position deamination activity profile chart (positions 1-20)
+            bystander_map = {b.position: b.predicted_edit_rate_pct for b in be_res.bystanders_found}
+            pos_x = [f"{i + 1}:{c}" for i, c in enumerate(be_proto)]
+            pos_y = []
+            bar_colors = []
+            for idx_p, ch_p in enumerate(be_proto):
+                p_num = idx_p + 1
+                if p_num == target_pos:
+                    pos_y.append(be_res.predicted_on_target_efficiency_pct)
+                    bar_colors.append("#059669")
+                elif p_num in bystander_map:
+                    pos_y.append(bystander_map[p_num])
+                    bar_colors.append("#E11D48")
+                elif w_start <= p_num <= w_end:
+                    pos_y.append(4.0 if ch_p == ed_obj.target_base else 1.5)
+                    bar_colors.append("#4F46E5")
+                else:
+                    pos_y.append(0.5)
+                    bar_colors.append("#94A3B8")
+
+            fig_be = go.Figure(
+                go.Bar(
+                    x=pos_x,
+                    y=pos_y,
+                    marker_color=bar_colors,
+                    text=[f"{v:.0f}%" if v >= 10 else "" for v in pos_y],
+                    textposition="outside",
+                    hovertemplate="Position %{x}<br>Predicted Deamination: %{y:.1f}%<extra></extra>",
+                )
+            )
+            fig_be.add_vrect(
+                x0=w_start - 1.5,
+                x1=w_end - 0.5,
+                fillcolor="rgba(79, 70, 229, 0.10)",
+                line_width=1,
+                line_dash="dash",
+                line_color="#4F46E5",
+                annotation_text=f"Activity Window (nt {w_start}–{w_end})",
+                annotation_position="top left",
+                annotation_font_color="#4F46E5" if is_light else "#A5B4FC",
+            )
+            fig_be.update_layout(
+                title=f"{ed_obj.name} Deamination Activity Profile (Target vs. Bystanders)",
+                xaxis_title="Protospacer Position (5' → 3')",
+                yaxis_title="Predicted Conversion (%)",
+                yaxis=dict(range=[0, 108], gridcolor=pt["grid_color"]),
+                template=pt["template"],
+                paper_bgcolor=pt["paper_bgcolor"],
+                plot_bgcolor=pt["plot_bgcolor"],
+                font=dict(color=pt["font_color"]),
+                height=310,
+                margin=dict(l=40, r=20, t=50, b=40),
+            )
+            st.plotly_chart(fig_be, width="stretch")
+
             if be_res.all_possible_alleles:
                 with st.expander("🧬 **Predicted Allelic Breakdown (Combinatorial Bystander Outcomes)**", expanded=False):
                     for a_idx, al in enumerate(be_res.all_possible_alleles):
@@ -125,10 +197,24 @@ def render_base_prime_workspace(raw_guide: str) -> None:
 
     # ---------------- SUBTAB 2: PRIME EDITING ----------------
     with sub_prime:
-        st.subheader("🧬 Prime Editing (pegRNA) Architect (Search-and-Replace Genome Editing)")
+        st.subheader(
+            "🧬 Search-and-Replace DNA Writer (Prime Editing pegRNA)"
+            if is_simple
+            else "🧬 Prime Editing (pegRNA) Architect (Search-and-Replace Genome Editing)"
+        )
         st.caption(
-            "Automate the design of prime editing guide RNAs (pegRNAs). Generates Reverse Transcription Template (RTT) "
-            "and Primer Binding Site (PBS) without double-stranded DNA breaks or viral donor templates."
+            "Like 'Find & Replace' in a document: nicks one DNA strand gently and writes your chosen DNA letters using an attached template."
+            if is_simple
+            else "Automate the design of prime editing guide RNAs (pegRNAs). Generates Reverse Transcription Template (RTT) and Primer Binding Site (PBS) without double-stranded DNA breaks or viral donor templates."
+        )
+        render_simple_guide(
+            is_simple,
+            "What Do PBS and RTT Mean?",
+            "Prime Editing adds a mini-tail to the guide RNA so it can directly type the new DNA spelling.",
+            bullets=[
+                "<strong>PBS (Anchor Tail):</strong> Locks onto the DNA strand (aim for 30–38°C temperature).",
+                "<strong>RTT (Replacement Template):</strong> Contains the exact new letters to write into the genome.",
+            ],
         )
 
         pe_col1, pe_col2, pe_col3 = st.columns([1, 1, 1])

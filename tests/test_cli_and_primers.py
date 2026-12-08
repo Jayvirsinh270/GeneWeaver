@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 import pandas as pd
 
+from geneweaver.biology.gene_search import GENE_DATABASE, extract_and_design_sgrnas_for_gene
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
-from geneweaver.cli import cmd_scan, cmd_search_gene
+from geneweaver.cli import cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene
 from geneweaver.tui.app import GeneWeaverApp
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
 
@@ -164,3 +165,46 @@ def test_tui_export_candidates_csv(tmp_path: Path):
     assert len(rows) == 1
     assert rows[0]["Chromosome"] == "chr7"
     assert rows[0]["Position"] == "142509211"
+
+
+def test_expanded_clinical_gene_database_and_new_cli_commands(tmp_path: Path, capsys):
+    for sym in ("PTEN", "SOD1", "CCR5", "KRAS", "TRAC", "B2M"):
+        assert sym in GENE_DATABASE
+        cands = extract_and_design_sgrnas_for_gene(GENE_DATABASE[sym], max_candidates=2)
+        assert len(cands) >= 1
+
+    # Test CLI screen-batch
+    g_clean = "GAGTCCGAGCAGAAGAAGAA"
+    g_other = "CTAACAGTTGCTTTTATCAC"
+    fasta = tmp_path / "batch_cli.fa"
+    fasta.write_text(f">chr1\n{'ACGT' * 20}{g_clean}AGG{'TTTT' * 20}{g_other}AGG\n", encoding="utf-8")
+    out_csv = tmp_path / "batch_out.csv"
+
+    batch_args = argparse.Namespace(
+        fasta=str(fasta),
+        guides=f"{g_clean},{g_other}",
+        guides_file="",
+        pam="",
+        nuclease="sp_cas9",
+        mismatches=2,
+        include_bulges=False,
+        output=str(out_csv),
+    )
+    cmd_screen_batch(batch_args)
+    assert out_csv.exists()
+    with open(out_csv, "r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 2
+
+    # Test CLI multiplex
+    mux_args = argparse.Namespace(
+        cocktail="cart_triple_ko",
+        guides="",
+        nuclease="hifi_cas9",
+        dsb_free=True,
+    )
+    cmd_multiplex(mux_args)
+    out_txt = capsys.readouterr().out
+    assert "Multiplex" in out_txt
+    assert "DSB-Free" in out_txt
+

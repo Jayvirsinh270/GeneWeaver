@@ -12,18 +12,31 @@ from geneweaver.biology.variant_analyzer import (
     audit_patient_variants,
     get_clinvar_benchmark_variants,
 )
-from geneweaver.web.styles import get_plotly_theme
+from geneweaver.web.styles import get_plotly_theme, render_simple_guide
 
 
-def render_patient_variants_workspace(is_light: bool) -> None:
+def render_patient_variants_workspace(is_light: bool, is_simple: bool = False) -> None:
     """Renders Workspace 6: Patient Variant & ClinVar/VCF Audit."""
     pt = get_plotly_theme(is_light)
 
-    st.subheader("🩺 Patient-Personalized Genomic Variant (ClinVar / dbSNP / VCF) Analyzer")
+    st.subheader(
+        "🩺 Will This CRISPR Treatment Work for a Specific Patient's DNA?"
+        if is_simple
+        else "🩺 Patient-Personalized Genomic Variant (ClinVar / dbSNP / VCF) Analyzer"
+    )
     st.caption(
-        "Audit patient-specific single nucleotide polymorphisms (SNPs) and indels against CRISPR guides. "
-        "Detects PAM destruction (therapy loss), PAM creation (de-novo off-targets), seed mismatch penalties, "
-        "and calculates Allele-Specific Selectivity Ratios."
+        "Every person has small natural spelling differences (variants/SNPs) in their DNA. Check whether a patient's DNA difference breaks the safety lock or creates a brand-new accidental cut risk."
+        if is_simple
+        else "Audit patient-specific single nucleotide polymorphisms (SNPs) and indels against CRISPR guides. Detects PAM destruction (therapy loss), PAM creation (de-novo off-targets), seed mismatch penalties, and calculates Allele-Specific Selectivity Ratios."
+    )
+    render_simple_guide(
+        is_simple,
+        "How Patient DNA Matching Works",
+        "Even a single letter difference in a patient's DNA can change whether a treatment works safely.",
+        bullets=[
+            "<strong>Standard Reference DNA vs. Patient DNA:</strong> Compare cutting rates between average DNA and this patient's DNA.",
+            "<strong>Selective Editing (e.g. 50x+):</strong> Sometimes we <em>want</em> CRISPR to cut ONLY the disease-causing copy while sparing the healthy copy!",
+        ],
     )
 
     st.markdown("##### 📌 Clinical Benchmarks (ClinVar / dbSNP Pre-Loaded)")
@@ -126,17 +139,17 @@ def render_patient_variants_workspace(is_light: bool) -> None:
 
         m_v1, m_v2, m_v3, m_v4 = st.columns(4)
         with m_v1:
-            st.metric("Variants Audited", f"{dossier.num_variants_screened}", delta=f"{len(dossier.impacted_variants)} Impacted")
+            st.metric("DNA Differences Checked" if is_simple else "Variants Audited", f"{dossier.num_variants_screened}", delta=f"{len(dossier.impacted_variants)} Affected" if is_simple else f"{len(dossier.impacted_variants)} Impacted")
         with m_v2:
             top_impact = dossier.impacted_variants[0] if dossier.impacted_variants else None
             ref_aff = top_impact.ref_affinity_score if top_impact else 92.0
-            st.metric("Ref Allele Cut Rate", f"{ref_aff}%", delta="Standard Genome")
+            st.metric("Works on Standard DNA" if is_simple else "Ref Allele Cut Rate", f"{ref_aff}%", delta="Reference Genome")
         with m_v3:
             alt_aff = top_impact.alt_affinity_score if top_impact else 92.0
-            st.metric("Patient Allele Cut Rate", f"{alt_aff}%", delta="Patient Genome", delta_color="normal" if alt_aff > 50 else "inverse")
+            st.metric("Works on Patient's DNA" if is_simple else "Patient Allele Cut Rate", f"{alt_aff}%", delta="Patient Genome", delta_color="normal" if alt_aff > 50 else "inverse")
         with m_v4:
             sel_ratio = top_impact.allele_selectivity_ratio if top_impact else 1.0
-            st.metric("Allele Selectivity", f"{sel_ratio}x", delta="Discriminatory Power" if sel_ratio >= 10 else "Non-selective")
+            st.metric("Mutant-Only Preference" if is_simple else "Allele Selectivity", f"{sel_ratio}x", delta="Targets Variant Only" if (is_simple and sel_ratio >= 10) else ("Discriminatory Power" if sel_ratio >= 10 else ("Cuts Both Equally" if is_simple else "Non-selective")))
 
         if top_impact:
             fig_comp = go.Figure(data=[

@@ -19,6 +19,11 @@ from geneweaver.exceptions import InvalidGuideError, InvalidPamError
 from geneweaver.cuda.router import EngineRouter
 from geneweaver.biology.cfd import score_hit_cfd
 from geneweaver.biology.batch_screener import screen_guides_batch
+from geneweaver.biology.multiplex import (
+    MultiplexTargetInput,
+    analyze_multiplex_panel,
+    get_multiplex_clinical_cocktails,
+)
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus
 from geneweaver.biology.primer import design_validation_primers
@@ -254,6 +259,20 @@ class FastqAnalyzeRequest(BaseModel):
     min_avg_phred: float = Field(20.0, ge=0.0, le=45.0, description="Minimum mean Phred+33 read quality threshold")
     quant_window_bp: int = Field(18, ge=6, le=40, description="Quantification window radius around the cut site (bp)")
     cut_geometry: str = Field("BLUNT", description="Cut geometry for paired Predicted-vs-Observed correlation")
+
+
+class MultiplexTargetItem(BaseModel):
+    label: str = Field(..., description="Target locus label (e.g., TRAC, B2M, PDCD1)")
+    guide_seq: str = Field(..., description="Guide spacer sequence matching nuclease length")
+    chromosome: str = Field("chr1", examples=["chr14"])
+    cut_pos: int = Field(1_000_000, ge=0)
+    pam_motif: str = Field("NGG", examples=["NGG"])
+
+
+class MultiplexAnalyzeRequest(BaseModel):
+    targets: List[MultiplexTargetItem] = Field(..., min_length=2, max_length=10)
+    nuclease_id: str = Field("sp_cas9", description="Nuclease system ID")
+    is_dsb_nuclease: bool = Field(True, description="True for DSB Cas9/Cas12a; False for Base/Prime/Nickase mode")
 
 
 # ----------------- API ENDPOINTS -----------------
@@ -1077,4 +1096,63 @@ def analyze_fastq_endpoint(req: FastqAnalyzeRequest):
             for al in res.top_alleles
         ],
     }
+
+
+@app.post("/api/v1/multiplex/analyze", summary="Analyze Multiplex CRISPR Cocktail Compatibility & Translocation Risk")
+def analyze_multiplex_endpoint(req: MultiplexAnalyzeRequest):
+    try:
+        domain_targets = [
+            MultiplexTargetInput(
+                label=t.label,
+                guide_seq=t.guide_seq,
+                chromosome=t.chromosome,
+                cut_pos=t.cut_pos,
+                pam_motif=t.pam_motif,
+            )
+            for t in req.targets
+        ]
+        rep = analyze_multiplex_panel(
+            targets=domain_targets,
+            nuclease_id=req.nuclease_id,
+            is_dsb_nuclease=req.is_dsb_nuclease,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "nuclease_id": rep.nuclease_id,
+        "nuclease_name": rep.nuclease_name,
+        "is_dsb_nuclease": rep.is_dsb_nuclease,
+        "guide_count": rep.guide_count,
+        "overall_safety_score": rep.overall_safety_score,
+        "overall_risk_tier": rep.overall_risk_tier,
+        "translocation_risk_index": rep.translocation_risk_index,
+        "tm_spread_c": rep.tm_spread_c,
+        "gc_mean_pct": rep.gc_mean_pct,
+        "estimated_payload_kb": rep.estimated_payload_kb,
+        "aav_packaging_feasible": rep.aav_packaging_feasible,
+        "pairwise_labels": rep.pairwise_labels,
+        "pairwise_matrix": rep.pairwise_matrix,
+        "pairwise_risks": [
+            {
+                "pair_label": pr.pair_label,
+                "guide_a_label": pr.guide_a_label,
+                "guide_b_label": pr.guide_b_label,
+                "interaction_type": pr.interaction_type,
+                "translocation_risk_score": pr.translocation_risk_score,
+                "dimer_complementarity_bp": pr.dimer_complementarity_bp,
+                "steric_distance_bp": pr.steric_distance_bp,
+                "risk_tier": pr.risk_tier,
+                "rationale": pr.rationale,
+            }
+            for pr in rep.pairwise_risks
+        ],
+        "mitigation_recommendations": rep.mitigation_recommendations,
+        "executive_summary": rep.executive_summary,
+    }
+
+
+@app.get("/api/v1/multiplex/cocktails", summary="List Curated Clinical Multiplex CRISPR Cocktails")
+def list_multiplex_cocktails():
+    return get_multiplex_clinical_cocktails()
 

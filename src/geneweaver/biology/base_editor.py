@@ -4,8 +4,8 @@ Implements deamination activity windows, bystander mutation quantification,
 and automated pegRNA architecture (PBS + RT template) for DSB-free precision genome editing.
 """
 
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
 
 

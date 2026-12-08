@@ -33,7 +33,7 @@ from geneweaver.parser.reference_fetcher import (
 )
 from geneweaver.tui.telemetry import HardwareMonitor
 from geneweaver.web.scanner import build_scan_signature, execute_alignment_scan
-from geneweaver.web.styles import inject_theme_css
+from geneweaver.web.styles import inject_theme_css, render_simple_guide
 from geneweaver.web.views.base_prime import render_base_prime_workspace
 from geneweaver.web.views.dual_epigenetic import render_dual_epigenetic_workspace
 from geneweaver.web.views.exports_system import render_exports_system_workspace
@@ -100,6 +100,7 @@ if st.session_state.get("workspace_nav") is None:
     st.session_state["workspace_nav"] = st.session_state.active_workspace
 
 is_light = st.session_state.theme_mode == "light"
+is_simple = "Simple" in str(st.session_state.get("ui_mode_seg", st.session_state.ui_mode))
 inject_theme_css(is_light=is_light)
 
 ref_mgr = ReferenceManager()
@@ -109,7 +110,11 @@ hw_monitor = HardwareMonitor(device_ids=[0, 1])
 # ----------------- SIDEBAR: TARGET & PARAMETER CONTROLS -----------------
 with st.sidebar:
     st.markdown("## 🧬 GeneWeaver")
-    st.caption("Clinical CRISPR Discovery & Off-Target Safety Suite")
+    st.caption(
+        "Plain-English DNA Safety & Gene Editing Explorer"
+        if is_simple
+        else "Clinical CRISPR Discovery & Off-Target Safety Suite"
+    )
 
     # Quick Theme & Experience Switchers
     st.markdown("### 🎨 Theme & Experience")
@@ -138,15 +143,15 @@ with st.sidebar:
     is_simple = "Simple" in st.session_state.ui_mode
 
     st.markdown("---")
-    st.markdown("### ✂️ Molecular Scissors" if is_simple else "### 🧬 Nuclease Architecture")
+    st.markdown("### ✂️ 1. Choose DNA Scissors" if is_simple else "### 🧬 Nuclease Architecture")
     nuc_dict = get_supported_nucleases()
     nuc_keys = list(nuc_dict.keys())
     sel_nuc = st.selectbox(
-        "Endonuclease System",
+        "Which CRISPR Scissors to Use" if is_simple else "Endonuclease System",
         options=nuc_keys,
         format_func=lambda k: f"{nuc_dict[k].name} ({nuc_dict[k].canonical_pam} PAM)",
         index=nuc_keys.index(st.session_state.active_nuclease) if st.session_state.active_nuclease in nuc_keys else 0,
-        help="Switch between SpCas9, Cas12a/Cpf1 (sticky overhangs), SaCas9 (compact AAV), and CasMINI.",
+        help="Most beginners keep Standard SpCas9. Switch here for Cas12a or compact AAV scissors.",
     )
     if sel_nuc != st.session_state.active_nuclease:
         st.session_state.active_nuclease = sel_nuc
@@ -160,10 +165,10 @@ with st.sidebar:
         st.rerun()
 
     st.markdown("---")
-    st.markdown("### 🔍 Search Any Disease / Ensembl" if is_simple else "### 🔍 Disease, Gene & Live Ensembl Search")
+    st.markdown("### 🔍 Find Any Disease or Gene" if is_simple else "### 🔍 Disease, Gene & Live Ensembl Search")
     sp_keys = list(SUPPORTED_SPECIES.keys())
     sel_species = st.selectbox(
-        "Target Genome Species",
+        "Species (Human, Mouse, etc.)" if is_simple else "Target Genome Species",
         options=sp_keys,
         format_func=lambda k: SUPPORTED_SPECIES[k],
         index=sp_keys.index(st.session_state.ensembl_species) if st.session_state.ensembl_species in sp_keys else 0,
@@ -172,12 +177,14 @@ with st.sidebar:
     st.session_state.ensembl_species = sel_species
 
     search_q = st.text_input(
-        "Disease or Gene Symbol",
-        placeholder="e.g. Huntington, EGFR, VEGFA, SOD1, CCR5...",
+        "Type a Disease or Gene Name" if is_simple else "Disease or Gene Symbol",
+        placeholder="e.g. Sickle Cell, Huntington, EGFR, VEGFA...",
         key="search_disease_input",
     )
     fetch_live_btn = st.button(
-        "🌐 Query Live Ensembl REST API" if search_q else "🌐 Enter a gene symbol above to query Ensembl",
+        ("🌐 Look Up Gene Online" if is_simple else "🌐 Query Live Ensembl REST API")
+        if search_q
+        else ("🌐 Type a gene name above first" if is_simple else "🌐 Enter a gene symbol above to query Ensembl"),
         disabled=not bool(search_q.strip()),
         width="stretch",
         key="fetch_ensembl_btn",
@@ -251,7 +258,7 @@ with st.sidebar:
             st.info(f"No local match for '{search_q}'. Click **Query Live Ensembl REST API** above to fetch any real gene!")
 
     st.markdown("---")
-    st.markdown("### 1. Clinical Presets")
+    st.markdown("### 🏥 Try a Real Disease Example" if is_simple else "### 1. Clinical Presets")
     preset_cols = st.columns(2)
     if preset_cols[0].button("🩸 Casgevy\n(Sickle Cell)", width="stretch"):
         p = CLINICAL_PRESETS["sickle_cell_bcl11a"]
@@ -286,15 +293,15 @@ with st.sidebar:
         st.rerun()
 
     st.markdown("---")
-    st.markdown("### 2. Guide RNA & PAM")
+    st.markdown("### 🎯 Target DNA Address" if is_simple else "### 2. Guide RNA & PAM")
     curr_nuc = nuc_dict.get(st.session_state.active_nuclease, nuc_dict["sp_cas9"])
     req_len = curr_nuc.guide_length_nt
 
     raw_guide = st.text_input(
-        f"{req_len}-Letter DNA Address" if is_simple else f"Target Guide Spacer ({req_len} nt)",
+        f"{req_len}-Letter DNA Address (A, C, G, T)" if is_simple else f"Target Guide Spacer ({req_len} nt)",
         value=st.session_state.active_guide,
         max_chars=32,
-        help=f"The {req_len}-nucleotide guide spacer without PAM.",
+        help=f"The {req_len}-letter DNA sequence that steers CRISPR to your target gene.",
     ).upper().strip()
 
     guide_len = len(raw_guide)
@@ -346,7 +353,10 @@ with st.sidebar:
     raw_pam = pam_choice.split()[0]
     st.session_state.active_pam = raw_pam
 
-    with st.expander("⚙️ Genome Source, BED/GTF Tracks & Delivery", expanded=False):
+    with st.expander(
+        "⚙️ Tissue, Delivery & Extra Scan Settings" if is_simple else "⚙️ Genome Source, BED/GTF Tracks & Delivery",
+        expanded=False,
+    ):
         source_choices = ["Benchmark / Clinical Preset", "Upload Custom .FASTA"]
         if st.session_state.active_ensembl_locus is not None:
             source_choices.append("Active Ensembl Gene Locus")
@@ -420,23 +430,24 @@ with st.sidebar:
                 st.rerun()
 
         max_mismatches = st.slider(
-            "Allowed Typos" if is_simple else "Max Allowed Mismatches",
+            "Max Allowed DNA Typos" if is_simple else "Max Allowed Mismatches",
             min_value=1, max_value=6, value=4,
+            help="How many letter differences to allow when hunting for accidental cut sites." if is_simple else None,
         )
         min_score = st.slider(
-            "Sensitivity Cutoff" if is_simple else "Min Cleavage Score Cutoff",
+            "Minimum Risk Cutoff" if is_simple else "Min Cleavage Score Cutoff",
             min_value=0.00, max_value=1.00, value=0.01, step=0.01,
         )
         include_bulges = st.toggle(
-            "🧬 Include 1-nt DNA/RNA Bulges",
+            "🧬 Also Check 1-Letter DNA Loops (Bulges)" if is_simple else "🧬 Include 1-nt DNA/RNA Bulges",
             value=False,
-            help="Detect off-target sites with 1-nucleotide DNA insertions or RNA loops (Cas-OFFinder mode).",
+            help="Detect off-target sites where a DNA letter pops out or loops during binding." if is_simple else "Detect off-target sites with 1-nucleotide DNA insertions or RNA loops (Cas-OFFinder mode).",
             key="include_bulges_toggle",
         )
 
         cell_options = list(CELL_TYPE_PROFILES.keys())
         sel_cell = st.selectbox(
-            "Target Cell / Tissue",
+            "Target Body Cell / Tissue" if is_simple else "Target Cell / Tissue",
             cell_options,
             index=cell_options.index(st.session_state.active_cell_type) if st.session_state.active_cell_type in cell_options else 0,
         )
@@ -444,7 +455,7 @@ with st.sidebar:
 
         deliv_options = list(DELIVERY_MODALITIES.keys())
         sel_deliv = st.selectbox(
-            "Delivery Modality",
+            "Medicine Delivery Method" if is_simple else "Delivery Modality",
             deliv_options,
             index=deliv_options.index(st.session_state.active_delivery) if st.session_state.active_delivery in deliv_options else 0,
         )
@@ -502,8 +513,8 @@ st.markdown(
             <div class="brand-title-left">
                 <div class="brand-logo-pill" aria-hidden="true">🧬</div>
                 <div>
-                    <h1 class="brand-name">GeneWeaver <span class="brand-name-sub">· Clinical CRISPR Suite</span></h1>
-                    <p class="brand-subtitle">Whole-Genome Off-Target Safety, Epigenetic Tuning, Base/Prime Design &amp; Structural Inspection</p>
+                    <h1 class="brand-name">GeneWeaver <span class="brand-name-sub">· {'Beginner-Friendly Explorer' if is_simple else 'Clinical CRISPR Suite'}</span></h1>
+                    <p class="brand-subtitle">{'Plain-English DNA Safety Checker, Gene Repair Predictor &amp; Step-by-Step CRISPR Guide' if is_simple else 'Whole-Genome Off-Target Safety, Epigenetic Tuning, Base/Prime Design &amp; Structural Inspection'}</p>
                 </div>
             </div>
             <div class="brand-status-pills">
@@ -511,17 +522,17 @@ st.markdown(
                     <span class="status-pill-pulse" aria-hidden="true"></span>
                     {engine_pill_txt}
                 </span>
-                <span class="status-pill status-pill-indigo">v{__version__} Bidirectional</span>
-                <span class="status-pill">{'🌱 Beginner Mode' if is_simple else '🔬 Expert Mode'}</span>
+                <span class="status-pill status-pill-indigo">v{__version__} {'Guided' if is_simple else 'Bidirectional'}</span>
+                <span class="status-pill">{'🌱 Simple Mode Active' if is_simple else '🔬 Expert Mode'}</span>
             </div>
         </div>
         <div class="hud-capsule-row">
-            <div class="hud-chip"><span>Target:</span><strong>{st.session_state.selected_disease_name}</strong></div>
-            <div class="hud-chip"><span>Lead Spacer:</span><strong class="hud-chip-mono">{raw_guide}</strong></div>
-            <div class="hud-chip"><span>PAM Lock:</span><strong class="hud-chip-pam">{raw_pam}</strong></div>
-            <div class="hud-chip"><span>Nuclease:</span><strong>{curr_nuc.name}</strong></div>
-            <div class="hud-chip"><span>Strands:</span><strong>(+ / -) Bidirectional</strong></div>
-            <div class="hud-chip"><span>Mismatch Limit:</span><strong>&le; {max_mismatches} bp{' + Bulges' if include_bulges else ''}</strong></div>
+            <div class="hud-chip"><span>{'Disease / Target:' if is_simple else 'Target:'}</span><strong>{st.session_state.selected_disease_name}</strong></div>
+            <div class="hud-chip"><span>{'DNA Address:' if is_simple else 'Lead Spacer:'}</span><strong class="hud-chip-mono">{raw_guide}</strong></div>
+            <div class="hud-chip"><span>{'Safety Lock:' if is_simple else 'PAM Lock:'}</span><strong class="hud-chip-pam">{raw_pam}</strong></div>
+            <div class="hud-chip"><span>{'Scissors:' if is_simple else 'Nuclease:'}</span><strong>{curr_nuc.name}</strong></div>
+            <div class="hud-chip"><span>{'DNA Strands:' if is_simple else 'Strands:'}</span><strong>{'Both Sides (+ / -)' if is_simple else '(+ / -) Bidirectional'}</strong></div>
+            <div class="hud-chip"><span>{'Max Typos:' if is_simple else 'Mismatch Limit:'}</span><strong>&le; {max_mismatches} bp{' + Bulges' if include_bulges else ''}</strong></div>
         </div>
     </div>
     """,
@@ -624,6 +635,28 @@ if st.session_state.scan_completed and st.session_state.metrics is not None:
             st.metric(label=hw_label, value=hw_val, delta=hw_delta)
 
 
+# Plain-English Start Here Strip & Tab Map in Simple Mode
+if is_simple and st.session_state.scan_completed and st.session_state.metrics is not None:
+    _m_sim = st.session_state.metrics
+    _hi_sim = int(_m_sim.get("high_risk_count", 0))
+    _verdict_txt = (
+        f"<strong>Good news:</strong> Your target looks clean (<strong>0 accidental danger cuts</strong>) with "
+        f"<strong>{_m_sim['on_target_score']}/100</strong> cutting strength."
+        if _hi_sim == 0
+        else f"<strong>Heads up:</strong> Found <strong>{_hi_sim} risky look-alike DNA site(s)</strong> that could get cut by mistake. "
+        f"Check the red cards below, or click <strong>✨ Optimizer</strong> to auto-fix your DNA guide."
+    )
+    render_simple_guide(
+        is_simple=True,
+        title="How to Read This Website (No Science Degree Needed)",
+        plain_summary=_verdict_txt,
+        bullets=[
+            "<strong>Step 1 (Left Sidebar):</strong> Pick a disease preset (like Sickle Cell) or search any gene name, then press <em>Launch DNA Safety Scan</em>.",
+            "<strong>Step 2 (Numbers Above):</strong> Aim for high <strong>Safety Score</strong> (80–100) and high <strong>Cutting Efficacy</strong> (65+).",
+            "<strong>Step 3 (Tabs Below):</strong> <strong>📊 Safety Scan</strong> = Is it safe? · <strong>🔬 DNA & 3D</strong> = Spell-check DNA · <strong>✨ Optimizer</strong> = Auto-fix risky guides · <strong>🎯 Base & Prime</strong> = 1-letter pencil · <strong>✂️ Dual & Epi</strong> = Snip a chunk / Dim gene · <strong>🧪 Repair & FASTQ</strong> = How DNA heals · <strong>🩺 Patient VCF</strong> = Personal DNA match · <strong>📦 Exports</strong> = Download reports.",
+        ],
+    )
+
 # ----------------- TOP-LEVEL WORKSPACE NAVIGATION BAR -----------------
 st.markdown("")
 selected_ws = st.segmented_control(
@@ -662,11 +695,12 @@ elif active_ws == WORKSPACES[2]:
         nuclease_id=curr_nuc.id,
         max_mismatches=max_mismatches,
         include_bulges=include_bulges,
+        is_simple=is_simple,
     )
 elif active_ws == WORKSPACES[3]:
-    render_base_prime_workspace(raw_guide=raw_guide)
+    render_base_prime_workspace(raw_guide=raw_guide, is_light=is_light, is_simple=is_simple)
 elif active_ws == WORKSPACES[4]:
-    render_dual_epigenetic_workspace(is_light=is_light)
+    render_dual_epigenetic_workspace(is_light=is_light, is_simple=is_simple)
 elif active_ws == WORKSPACES[5]:
     render_repair_lab_workspace(
         is_simple=is_simple,
@@ -677,6 +711,6 @@ elif active_ws == WORKSPACES[5]:
         fasta_path=fasta_target_path,
     )
 elif active_ws == WORKSPACES[6]:
-    render_patient_variants_workspace(is_light=is_light)
+    render_patient_variants_workspace(is_light=is_light, is_simple=is_simple)
 else:
     render_exports_system_workspace(is_simple=is_simple, is_light=is_light, raw_guide=raw_guide, gpu0=gpu0)

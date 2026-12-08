@@ -7,7 +7,7 @@ import plotly.express as px
 import streamlit as st
 
 from geneweaver.web.ideogram import build_karyotype_ideogram_plot
-from geneweaver.web.styles import get_plotly_theme, render_banner
+from geneweaver.web.styles import get_plotly_theme, render_banner, render_simple_guide
 
 
 def render_safety_scan_workspace(
@@ -118,21 +118,25 @@ def render_safety_scan_workspace(
                         st.subheader("🎯 Target Cutting Power")
                         st.markdown(
                             f"""
-                            * **Cutting Efficiency:** **{m['on_target_score']}% ({m['on_target_tier']})**
-                            * **Verdict:** {m['on_target_summary']}
-                            * **GC Chemical Balance:** {gc_pct}% (Ideal is 40–60%)
-                            * **Binding Temperature:** {tm_est}°C
+                            * **Cutting Strength:** **{m['on_target_score']}/100 ({m['on_target_tier']})**
+                            * **Plain Meaning:** {m['on_target_summary']}
+                            * **DNA Letter Balance (GC):** {gc_pct}% *(Ideal range: 40–60%)*
+                            * **Grip Temperature (Tm):** {tm_est}°C
                             """
                         )
                         for b in m.get("on_target_bonuses", []):
                             st.caption(f"✅ {b}")
                         for p in m.get("on_target_penalties", []):
                             st.caption(f"⚠️ {p}")
-                        st.caption(
-                            f"💉 **Delivery:** Formulated for **{m.get('cell_type', 'Target Cells')}** "
-                            f"via **{m.get('delivery_modality', 'LNP')}** · Patient Success: "
-                            f"**{m.get('fda_feasibility', 80.0)}/100**"
-                        )
+
+                        st.markdown("##### 💉 Real-Body Medicine Readiness")
+                        d_s1, d_s2 = st.columns(2)
+                        with d_s1:
+                            st.metric("Delivery Into Cells", f"{m.get('transduction_eff', 88.0)}%", delta="How well it enters tissue")
+                            st.metric("Clinical Readiness", f"{m.get('fda_feasibility', 80.0)}/100", delta="Overall feasibility score")
+                        with d_s2:
+                            st.metric("DNA Accessibility", f"{m.get('chromatin_access', 85.0)}%", delta="How open the DNA is")
+                            st.metric("Expected Lab/Body Edit", f"{m.get('effective_in_vivo_cutting', 70.0)}%", delta=f"{m.get('cell_type', 'Target Cells')[:22]}")
 
                     st.subheader("🚨 Priority Sites to Review")
                     danger_sites = df[df["Risk_Tier"] == "HIGH_RISK"]
@@ -149,6 +153,13 @@ def render_safety_scan_workspace(
                                 f"* **Spelling Mistakes (Typos):** **{r['Mismatches']} letter difference(s)**{gene_txt}\n"
                                 f"* **DNA Code:** `{r['Sequence']}`"
                             )
+                    else:
+                        st.success("🎉 Zero high-danger unintended sites found — your guide is well separated from risky look-alike genes!")
+
+                    with st.expander("🗺️ **Where on the Chromosomes Do Matches Appear? (Simple Chromosome Map)**", expanded=False):
+                        st.caption("Each colored dot shows a location along your DNA chromosomes where the guide found a match or near-match:")
+                        fig_ideogram_s = build_karyotype_ideogram_plot(df, theme=theme_mode)
+                        st.plotly_chart(fig_ideogram_s, width="stretch")
                 else:
                     chart_col1, chart_col2 = st.columns([2, 1])
 
@@ -408,6 +419,15 @@ def render_safety_scan_workspace(
                 st.success("🎉 **Zero Off-Target Mutations Detected!** No candidates matching tolerance thresholds.")
             else:
                 st.subheader("📋 Detected DNA Cut Sites" if is_simple else "Filter and Search Discovered Candidates")
+                render_simple_guide(
+                    is_simple,
+                    "How to Read This DNA Match Table",
+                    "Every row is a place in the DNA that resembles your target address.",
+                    bullets=[
+                        "<strong>0 (Exact Target)</strong> is the intended disease gene you want to edit.",
+                        "<strong>2–4 typos</strong> in red (High Danger) should be avoided — use <strong>✨ Optimizer</strong> to swap to a safer guide.",
+                    ],
+                )
 
                 fcol1, fcol2, fcol3, fcol4 = st.columns(4)
                 with fcol1:
