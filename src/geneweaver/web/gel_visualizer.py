@@ -42,6 +42,16 @@ def build_virtual_gel_plot(
             y = band.relative_migration_rf
             opac = max(0.25, min(1.0, band.intensity_pct / 100.0))
 
+            # Subtle UV fluorophore halo behind intense sample bands
+            if band.intensity_pct >= 25.0:
+                fig.add_shape(
+                    type="line",
+                    x0=x - 0.30, x1=x + 0.30,
+                    y0=y, y1=y,
+                    line=dict(color=band.band_color, width=9 if band.intensity_pct > 75 else 6),
+                    opacity=opac * 0.22,
+                )
+
             fig.add_shape(
                 type="line",
                 x0=x - 0.28, x1=x + 0.28,
@@ -52,6 +62,17 @@ def build_virtual_gel_plot(
                 ),
                 opacity=opac,
             )
+
+            # Quantitative densitometry label beside sample lanes (skip lane 1 molecular ladder)
+            if lane.lane_number > 1 and band.intensity_pct >= 12.0:
+                fig.add_annotation(
+                    x=x + 0.31,
+                    y=y,
+                    text=f"{band.size_bp:,}bp ({band.intensity_pct:.0f}%)",
+                    showarrow=False,
+                    xanchor="left",
+                    font=dict(size=9.5, color=band.band_color, family="JetBrains Mono, monospace"),
+                )
 
             fig.add_trace(go.Scatter(
                 x=[x],

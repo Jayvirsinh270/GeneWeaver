@@ -162,6 +162,43 @@ def test_multiplex_audit_base_profile_and_repair_lab_sync():
     assert at.session_state["last_indel_prediction"] is not None
 
 
+def test_whole_gene_tiler_session_diff_and_multi_vcf_ui():
+    at = AppTest.from_file(APP_PATH, default_timeout=25)
+    at.run()
+
+    # Run Whole-Gene sgRNA Tiler in Workspace 3
+    at.segmented_control(key="workspace_nav").set_value("✨ Optimizer").run()
+    assert not at.exception
+    at.button(key="run_gene_tiler_btn").click().run()
+    assert not at.exception
+    tile_rep = at.session_state["last_gene_tiling_report"]
+    assert tile_rep is not None
+    assert len(tile_rep.candidates) >= 1
+
+    # Adopt tiled lead to create a second scan history entry, then verify Exports & History comparison
+    at.button(key="adopt_tiled_lead_btn").click().run()
+    assert not at.exception
+    assert len(at.session_state["scan_history"]) >= 2
+
+    at.segmented_control(key="workspace_nav").set_value("📦 Exports & API").run()
+    assert not at.exception
+
+    # Multi-variant VCF plotting in Patient VCF workspace
+    at.segmented_control(key="workspace_nav").set_value("🩺 Patient VCF").run()
+    assert not at.exception
+    at.radio(key="var_mode_radio").set_value("Paste or Upload VCF v4.2").run()
+    assert not at.exception
+    multi_vcf = (
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPATIENT\n"
+        "chr11\t5227002\trs334\tA\tT\t100\tPASS\tGENE=HBB;CLNSIG=Pathogenic\tGT\t0/1\n"
+        "chr11\t5226990\trs_seed\tG\tA\t100\tPASS\tGENE=HBB;CLNSIG=VUS\tGT\t0/1\n"
+    )
+    at.text_area(key="vcf_paste_area").set_value(multi_vcf).run()
+    assert not at.exception
+
+
+
 def test_simple_mode_renders_all_workspaces_with_plain_guides():
     at = AppTest.from_file(APP_PATH, default_timeout=25)
     at.run()

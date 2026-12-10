@@ -368,6 +368,124 @@ def cmd_multiplex(args):
     console.print(table)
 
 
+def cmd_tile_gene(args):
+    """Tiles a gene or FASTA/sequence for all PAM-anchored sgRNAs ranked by efficacy, frameshift KO & cloning QC."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.gene_search import GENE_DATABASE
+    from geneweaver.biology.guide_tiler import tile_sequence_sgrnas
+
+    console = Console()
+    key = args.target.upper().strip()
+    if os.path.exists(args.target):
+        with open(args.target, "r", encoding="utf-8", errors="replace") as fh:
+            seq = "".join(ln.strip() for ln in fh if not ln.startswith(">"))
+        target_name = os.path.basename(args.target)
+    elif key in GENE_DATABASE:
+        entry = GENE_DATABASE[key]
+        seq = entry.target_exon_sequence
+        target_name = f"{entry.gene_symbol} ({entry.chromosome})"
+    else:
+        seq = args.target
+        target_name = "Custom Sequence"
+
+    rep = tile_sequence_sgrnas(
+        sequence=seq,
+        target_name=target_name,
+        nuclease_id=args.nuclease,
+        pam_motif=args.pam or None,
+        max_candidates=args.top,
+        require_cloning_clean=args.clean_only,
+    )
+
+    console.print(Panel.fit(f"[bold cyan]Whole-Gene sgRNA Tiler[/bold cyan]\n{rep.executive_summary}", border_style="cyan"))
+    table = Table(title=f"Top Tiled sgRNA Leads ({rep.nuclease_name})", border_style="green")
+    table.add_column("Rank", justify="right")
+    table.add_column("Guide Spacer", style="bold cyan")
+    table.add_column("PAM", style="magenta")
+    table.add_column("Strand", justify="center")
+    table.add_column("Score", justify="right", style="bold green")
+    table.add_column("Doench '16", justify="right")
+    table.add_column("Frameshift%", justify="right")
+    table.add_column("Cloning QC", justify="center")
+
+    for c in rep.candidates:
+        qc_str = "[green]CLEAN[/green]" if c.cloning_compatible else "[yellow]HAZARD[/yellow]"
+        table.add_row(
+            str(c.rank),
+            c.guide_seq,
+            c.pam,
+            c.strand,
+            f"{c.therapeutic_score:.1f}",
+            f"{c.on_target_score:.1f}",
+            f"{c.frameshift_pct:.1f}%",
+            qc_str,
+        )
+    console.print(table)
+
+    if args.output:
+        parent = os.path.dirname(args.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if args.output.lower().endswith(".json"):
+            with open(args.output, "w", encoding="utf-8") as fh:
+                json.dump([c.__dict__ for c in rep.candidates], fh, indent=2)
+        else:
+            with open(args.output, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.writer(fh)
+                writer.writerow([
+                    "Rank", "Guide_Seq", "PAM", "Strand", "Cut_Pos", "CDS_Pct",
+                    "Therapeutic_Score", "On_Target", "Frameshift_Pct", "Cloning_Compatible",
+                ])
+                for c in rep.candidates:
+                    writer.writerow([
+                        c.rank, c.guide_seq, c.pam, c.strand, c.cut_pos, c.cds_position_pct,
+                        c.therapeutic_score, c.on_target_score, c.frameshift_pct, c.cloning_compatible,
+                    ])
+        console.print(f"[bold green]Exported {len(rep.candidates)} tiled guide(s) to {args.output}[/bold green]")
+
+
+def cmd_doctor(_args):
+    """Prints GeneWeaver environment, backend, dependency, and hardware diagnostics."""
+    import platform
+    import importlib
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver import __version__
+    from geneweaver.cuda.kernels import CUDA_AVAILABLE
+    from geneweaver.tui.telemetry import HardwareMonitor
+
+    console = Console()
+    console.print(
+        Panel.fit(
+            f"[bold cyan]GeneWeaver v{__version__} System Diagnostics[/bold cyan]\n"
+            f"Python {platform.python_version()} on {platform.system()} {platform.release()}\n"
+            f"CUDA Hardware Acceleration: "
+            + ("[bold green]ONLINE[/bold green]" if CUDA_AVAILABLE else "[bold yellow]Vectorized SIMD Fallback[/bold yellow]"),
+            border_style="cyan",
+        )
+    )
+
+    table = Table(title="Runtime Stack & Hardware Health", border_style="blue")
+    table.add_column("Component", style="cyan")
+    table.add_column("Version / Status", style="bold")
+    for pkg in ("numpy", "numba", "pandas", "fastapi", "streamlit", "textual", "plotly", "reportlab"):
+        try:
+            mod = importlib.import_module(pkg)
+            ver = getattr(mod, "__version__", "installed")
+            table.add_row(pkg, f"[green]{ver}[/green]")
+        except ImportError:
+            table.add_row(pkg, "[red]missing[/red]")
+
+    gpu_stats = HardwareMonitor(device_ids=[0]).query_stats()
+    if gpu_stats:
+        g0 = gpu_stats[0]
+        table.add_row("GPU 0 Telemetry", f"{g0.name} ({'Simulated' if g0.is_simulated else 'NVML Live'}) · {g0.vram_total_gb:.1f} GB")
+    console.print(table)
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="geneweaver",
@@ -432,6 +550,18 @@ def main():
     p_mux.add_argument("--nuclease", type=str, default="", help="Override nuclease ID")
     p_mux.add_argument("--dsb-free", action="store_true", help="Simulate DSB-free base editing / nickase mode")
 
+    # Subcommand: tile-gene
+    p_tile = subparsers.add_parser("tile-gene", help="Tile a gene or DNA sequence for PAM-anchored sgRNAs")
+    p_tile.add_argument("target", type=str, help="Clinical gene symbol (e.g. HBB, TRAC, B2M), FASTA path, or DNA string")
+    p_tile.add_argument("--nuclease", type=str, default="sp_cas9", help="Nuclease system ID")
+    p_tile.add_argument("--pam", type=str, default="", help="Optional PAM motif override")
+    p_tile.add_argument("--top", type=int, default=15, help="Maximum ranked candidates")
+    p_tile.add_argument("--clean-only", action="store_true", help="Exclude guides with BsmBI/BsaI/TTTT sites")
+    p_tile.add_argument("--output", type=str, default="", help="Optional export file path (.csv or .json)")
+
+    # Subcommand: doctor
+    subparsers.add_parser("doctor", help="Inspect runtime dependencies, CUDA backend & hardware telemetry")
+
     args = parser.parse_args()
     if args.command == "benchmark-cpu":
         cmd_benchmark_cpu(args)
@@ -445,6 +575,10 @@ def main():
         cmd_screen_batch(args)
     elif args.command == "multiplex":
         cmd_multiplex(args)
+    elif args.command == "tile-gene":
+        cmd_tile_gene(args)
+    elif args.command == "doctor":
+        cmd_doctor(args)
     else:
         parser.print_help()
 

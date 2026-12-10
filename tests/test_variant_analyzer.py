@@ -161,3 +161,23 @@ def test_clinvar_benchmarks():
     assert "HTT_rs362307_Huntington" in benchmarks
     assert "BRAF_rs113488022_V600E" in benchmarks
     assert "EGFR_rs121434568_T790M" in benchmarks
+
+
+def test_pam_destruction_with_iupac_ngg_motif():
+    guide = "ATCGATCGATCGATCGATCG"
+    destroyed = GenomicVariant(
+        chrom="chr1",
+        pos=1021,
+        ref="G",
+        alt="A",
+        variant_id="rs_ngg_destroy",
+        gene_symbol="TEST",
+    )
+    report = analyze_variant_crispr_impact(
+        guide_seq=guide,
+        pam_motif="NGG",
+        variant=destroyed,
+        target_locus_start=1000,
+    )
+    assert report.consequence == VariantConsequence.PAM_DESTROYED
+    assert report.is_pam_impacted is True

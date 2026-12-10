@@ -128,6 +128,7 @@ class GeneWeaverApp(App):
         ("q", "quit", "Quit"),
         ("space", "toggle_pause", "Pause/Resume"),
         ("f", "cycle_filter", "Filter Risk"),
+        ("n", "cycle_nuclease", "Switch Nuclease"),
         ("r", "run_scan", "Scan FASTA"),
         ("e", "export_csv", "Export CSV"),
     ]
@@ -171,8 +172,10 @@ class GeneWeaverApp(App):
     total_bp = reactive(1_000_000)
     is_paused = reactive(False)
     risk_filter = reactive("ALL")
+    nuclease_id = reactive("sp_cas9")
 
     _FILTER_MODES = ("ALL", "HIGH_RISK", "MODERATE+")
+    _NUCLEASE_CYCLE = ("sp_cas9", "hifi_cas9", "sa_cas9", "cas12a_cpf1")
 
     def __init__(
         self,
@@ -180,6 +183,7 @@ class GeneWeaverApp(App):
         pam_motif: str = "NGG",
         export_path: str = "geneweaver_export.csv",
         fasta_path: str = "data/benchmark_1000000_bp.fa",
+        nuclease_id: str = "sp_cas9",
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -187,6 +191,7 @@ class GeneWeaverApp(App):
         self.pam_motif = pam_motif
         self.export_path = export_path
         self.fasta_path = fasta_path
+        self.nuclease_id = nuclease_id
         self.monitor = HardwareMonitor(device_ids=[0, 1])
         self.candidates: List[OffTargetHit] = []
         self.visible_candidates: List[OffTargetHit] = []
@@ -258,6 +263,7 @@ class GeneWeaverApp(App):
             label = self.query_one("#progress_label", Label)
             label.update(
                 f"[bold white]Alignment Candidates[/bold white] · "
+                f"Nuclease: [magenta]{self.nuclease_id}[/magenta] · "
                 f"Showing [cyan]{len(self.visible_candidates)}[/cyan]/{len(self.candidates)} "
                 f"(Filter: [yellow]{self.risk_filter}[/yellow])"
             )
@@ -276,9 +282,12 @@ class GeneWeaverApp(App):
         target_fa = fasta_path or self.fasta_path
         if not target_fa or not os.path.exists(target_fa):
             return 0
+        from geneweaver.biology.nucleases import get_supported_nucleases
         from geneweaver.cuda.router import EngineRouter
         from geneweaver.parser.fasta_streamer import FastaStreamer
 
+        nuc = get_supported_nucleases().get(self.nuclease_id)
+        pam_orient = nuc.pam_orientation if nuc else "3_PRIME"
         streamer = FastaStreamer(chunk_size=250_000, overlap_bp=max(24, len(self.target_guide) + len(self.pam_motif)))
         res = EngineRouter.align_stream(
             streamer=streamer,
@@ -286,6 +295,8 @@ class GeneWeaverApp(App):
             target_guide=self.target_guide,
             pam_motif=self.pam_motif,
             max_mismatches=max_mismatches,
+            pam_orientation=pam_orient,
+            nuclease_id=self.nuclease_id,
         )
         res.hits.sort(key=lambda h: h.hsu_score, reverse=True)
         self.candidates = res.hits[:200]
@@ -302,6 +313,26 @@ class GeneWeaverApp(App):
         """Cycles the active risk filter between ALL, HIGH_RISK, and MODERATE+."""
         idx = self._FILTER_MODES.index(self.risk_filter) if self.risk_filter in self._FILTER_MODES else 0
         self.risk_filter = self._FILTER_MODES[(idx + 1) % len(self._FILTER_MODES)]
+        self._apply_filter_and_refresh_table()
+
+    def action_cycle_nuclease(self) -> None:
+        """Cycles the active CRISPR endonuclease system and adjusts guide/PAM defaults."""
+        from geneweaver.biology.nucleases import get_supported_nucleases
+
+        idx = self._NUCLEASE_CYCLE.index(self.nuclease_id) if self.nuclease_id in self._NUCLEASE_CYCLE else 0
+        self.nuclease_id = self._NUCLEASE_CYCLE[(idx + 1) % len(self._NUCLEASE_CYCLE)]
+        nuc = get_supported_nucleases()[self.nuclease_id]
+        self.pam_motif = nuc.canonical_pam
+        if len(self.target_guide) < nuc.guide_length_nt:
+            self.target_guide = self.target_guide.ljust(nuc.guide_length_nt, "A")
+        else:
+            self.target_guide = self.target_guide[:nuc.guide_length_nt]
+        try:
+            inspector = self.query_one(AlignmentVisualizer)
+            inspector.target_guide = self.target_guide
+            inspector.pam_motif = self.pam_motif
+        except Exception:
+            pass
         self._apply_filter_and_refresh_table()
 
     def action_run_scan(self) -> None:

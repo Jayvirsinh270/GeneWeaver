@@ -19,10 +19,11 @@ CRISPR target guides:
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
+
+from geneweaver.baseline.cpu_aligner import IUPAC_MAP, matches_pam
 
 
 class VariantConsequence(str, Enum):
@@ -152,21 +153,6 @@ def parse_vcf_lines(vcf_text: str) -> List[GenomicVariant]:
     return variants
 
 
-def matches_pam(pam_dna: str, pam_pattern: str = "NGG") -> bool:
-    """Checks whether a 3-nt string matches the PAM motif (default SpCas9 NGG)."""
-    if len(pam_dna) != len(pam_pattern):
-        return False
-    # Regex translation for IUPAC DNA codes
-    iupac_map = {
-        "A": "A", "C": "C", "G": "G", "T": "T",
-        "N": "[ACGT]", "R": "[AG]", "Y": "[CT]", "S": "[GC]",
-        "W": "[AT]", "K": "[GT]", "M": "[AC]", "B": "[CGT]",
-        "D": "[AGT]", "H": "[ACT]", "V": "[ACG]"
-    }
-    regex_pattern = "^" + "".join(iupac_map.get(base, base) for base in pam_pattern) + "$"
-    return bool(re.match(regex_pattern, pam_dna.upper()))
-
-
 def analyze_variant_crispr_impact(
     guide_seq: str,
     pam_motif: str,
@@ -194,16 +180,24 @@ def analyze_variant_crispr_impact(
     # Check if variant falls inside PAM
     if pam_start <= var_pos <= pam_end:
         pam_idx = var_pos - pam_start
-        ref_pam = list(pam_motif)
-        alt_pam = list(pam_motif)
+        pam_u = pam_motif.upper()
+        ref_pam = [
+            next(iter(sorted(IUPAC_MAP.get(ch, {"A"})))) if ch not in "ACGT" else ch
+            for ch in pam_u
+        ]
+        alt_pam = list(ref_pam)
 
-        # Substitute variant
+        if pam_idx < len(ref_pam):
+            if variant.ref and len(variant.ref) == 1 and variant.ref.upper() in "ACGT":
+                ref_pam[pam_idx] = variant.ref.upper()
         if pam_idx < len(alt_pam):
-            alt_pam[pam_idx] = variant.alt[0] if variant.alt else "N"
+            alt_pam[pam_idx] = variant.alt[0].upper() if variant.alt else "N"
+
+        ref_pam_str = "".join(ref_pam)
         alt_pam_str = "".join(alt_pam)
 
-        ref_pam_valid = matches_pam(pam_motif, pam_motif)
-        alt_pam_valid = matches_pam(alt_pam_str, pam_motif)
+        ref_pam_valid = matches_pam(ref_pam_str, pam_u)
+        alt_pam_valid = matches_pam(alt_pam_str, pam_u)
 
         if ref_pam_valid and not alt_pam_valid:
             # PAM Destroyed!
@@ -218,7 +212,7 @@ def analyze_variant_crispr_impact(
                 is_pam_impacted=True,
                 is_seed_impacted=False,
                 position_in_guide=None,
-                description=f"Patient variant {variant.variant_id} ({variant.ref}->{variant.alt}) eliminates PAM: '{pam_motif}' mutated to '{alt_pam_str}'.",
+                description=f"Patient variant {variant.variant_id} ({variant.ref}->{variant.alt}) eliminates PAM: '{ref_pam_str}' mutated to '{alt_pam_str}'.",
                 recommendation="THERAPY INEFFECTIVE: Cas9 fails to recognize destroyed PAM in this patient. Redesign guide."
             )
         elif not ref_pam_valid and alt_pam_valid:

@@ -8,6 +8,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from geneweaver.biology.batch_screener import screen_guides_batch
+from geneweaver.biology.gene_search import GENE_DATABASE
+from geneweaver.biology.guide_tiler import tile_sequence_sgrnas
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.optimizer import repair_and_optimize_guide
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
@@ -55,11 +57,12 @@ def render_optimizer_workspace(
     """Renders Workspace 3: Auto-Repair, Clickable Mutation Scratchpad, Duel & Batch Guide Screener."""
     pt = get_plotly_theme(is_light)
 
-    sub_repair, sub_scratch, sub_duel, sub_batch = st.tabs([
+    sub_repair, sub_scratch, sub_duel, sub_batch, sub_tiler = st.tabs([
         "✨ Auto-Fix Risky Guide" if is_simple else "✨ Autonomous Guide Auto-Repair",
         "🔬 Play With DNA Letters" if is_simple else "🔬 Clickable Mutation Scratchpad",
         "⚔️ Compare Two Guides" if is_simple else "⚔️ Head-to-Head Multi-Guide Duel",
         "🏆 Rank Many Guides at Once" if is_simple else "🏆 Batch Guide Screener",
+        "🧬 Design Guides for a Gene" if is_simple else "🧬 Whole-Gene sgRNA Tiler",
     ])
 
     # ---------------- SUBTAB 1: AUTONOMOUS GUIDE AUTO-REPAIR ----------------
@@ -519,3 +522,149 @@ def render_optimizer_workspace(
                     st.session_state.trigger_scan = True
                     st.toast(f"Adopted batch lead {top_g.guide_seq}!", icon="🏆")
                     st.rerun()
+
+    # ---------------- SUBTAB 5: WHOLE-GENE sgRNA TILER ----------------
+    with sub_tiler:
+        st.subheader(
+            "🧬 Find the Best CRISPR Guides Across an Entire Gene"
+            if is_simple
+            else "🧬 Whole-Gene sgRNA Library Tiler (Efficacy × Frameshift KO × Golden-Gate QC)"
+        )
+        render_simple_guide(
+            is_simple,
+            "How Whole-Gene Guide Design Works",
+            "Pick any disease gene below and GeneWeaver scans the whole sequence on both strands to find every safe landing spot for your molecular scissors.",
+            bullets=[
+                "<strong>Cutting Strength + Knockout Power:</strong> Combines how well the scissors cut with how likely the gene is permanently shut off.",
+                "<strong>Lab Cloning Check:</strong> Automatically flags DNA patterns that break standard lab plasmid assembly (BsmBI / BsaI / poly-T).",
+            ],
+        )
+        st.caption(
+            "Tiles (+) and (-) strands across any clinical gene or pasted exon sequence, combining Doench '16 efficiency, "
+            "NHEJ/MMEJ frameshift probability, Golden Gate restriction site QC (BsmBI/BsaI/TTTT), and local off-target specificity."
+        )
+
+        gene_choices = list(GENE_DATABASE.keys()) + ["Custom Pasted Exon DNA"]
+        tc_1, tc_2, tc_3 = st.columns([1.4, 1.0, 1.0])
+        with tc_1:
+            sel_tile_gene = st.selectbox(
+                "Target Gene or Custom DNA",
+                options=gene_choices,
+                index=0,
+                key="tiler_gene_select",
+            )
+        with tc_2:
+            clean_only = st.toggle(
+                "🧪 Golden-Gate Clean Only (No BsmBI/BsaI/TTTT)",
+                value=False,
+                key="tiler_clean_only_toggle",
+            )
+        with tc_3:
+            max_tile_cands = st.slider("Max Ranked Guides", min_value=5, max_value=50, value=20, key="tiler_max_cands")
+
+        if sel_tile_gene != "Custom Pasted Exon DNA":
+            g_entry = GENE_DATABASE[sel_tile_gene]
+            tile_seq_default = g_entry.target_exon_sequence
+            tile_label = f"{g_entry.gene_symbol} ({g_entry.chromosome})"
+            st.caption(f"**{g_entry.disease_indication}** · {g_entry.therapeutic_phase} · Exon slice: `{len(tile_seq_default)} bp`")
+        else:
+            tile_seq_default = st.text_area(
+                "Paste Target Exon / Gene DNA Sequence (>= 24 nt)",
+                value=GENE_DATABASE["HBB"].target_exon_sequence,
+                height=100,
+                key="tiler_custom_seq_area",
+            )
+            tile_label = "Custom Exon Sequence"
+
+        if st.button("🧬 Tile & Rank All Guides Across Sequence", type="primary", key="run_gene_tiler_btn"):
+            try:
+                tile_rep = tile_sequence_sgrnas(
+                    sequence=tile_seq_default,
+                    target_name=tile_label,
+                    nuclease_id=nuclease_id,
+                    pam_motif=raw_pam,
+                    max_candidates=max_tile_cands,
+                    require_cloning_clean=clean_only,
+                    check_local_specificity=True,
+                )
+                st.session_state.last_gene_tiling_report = tile_rep
+            except ValueError as exc:
+                st.error(f"Tiling error: {exc}")
+
+        tile_rep = st.session_state.get("last_gene_tiling_report")
+        if tile_rep is not None:
+            st.info(f"**Tiling Summary:** {tile_rep.executive_summary}")
+            if tile_rep.candidates:
+                lead_t = tile_rep.top_lead
+                tm1, tm2, tm3, tm4 = st.columns(4)
+                with tm1:
+                    st.metric("PAM Sites Scanned", f"{tile_rep.total_pams_found}", delta=f"{len(tile_rep.candidates)} Ranked")
+                with tm2:
+                    st.metric("Golden-Gate Clean", f"{tile_rep.cloning_clean_count}/{len(tile_rep.candidates)}", delta="No BsmBI/BsaI/TTTT")
+                with tm3:
+                    st.metric("Top Therapeutic Score", f"{lead_t.therapeutic_score}/100" if lead_t else "N/A", delta=f"Doench: {lead_t.on_target_score}%" if lead_t else "")
+                with tm4:
+                    st.metric("Top Frameshift KO", f"{lead_t.frameshift_pct:.1f}%" if lead_t else "N/A", delta=f"Strand {lead_t.strand}" if lead_t else "")
+
+                tdf = pd.DataFrame([
+                    {
+                        "Rank": c.rank,
+                        "Guide_Seq": c.guide_seq,
+                        "PAM": c.pam,
+                        "Strand": c.strand,
+                        "Cut_Pos": c.cut_pos,
+                        "CDS_Pct": c.cds_position_pct,
+                        "Therapeutic_Score": c.therapeutic_score,
+                        "On_Target": c.on_target_score,
+                        "Frameshift_KO_Pct": c.frameshift_pct,
+                        "Local_Off_Targets": c.local_off_targets,
+                        "Cloning_Clean": "✅ Clean" if c.cloning_compatible else "⚠️ Hazard",
+                    }
+                    for c in tile_rep.candidates
+                ])
+
+                fig_tile = px.scatter(
+                    tdf,
+                    x="Cut_Pos",
+                    y="Therapeutic_Score",
+                    size="Frameshift_KO_Pct",
+                    color="Strand",
+                    symbol="Cloning_Clean",
+                    color_discrete_map={"(+)": "#4F46E5", "(-)": "#0D9488"},
+                    hover_data=["Guide_Seq", "PAM", "On_Target", "Frameshift_KO_Pct", "CDS_Pct", "Local_Off_Targets"],
+                    labels={
+                        "Cut_Pos": "Cleavage Coordinate Along Target Sequence (bp)",
+                        "Therapeutic_Score": "Composite Therapeutic Score (0–100)",
+                    },
+                    title=f"Whole-Gene sgRNA Tiling Landscape — {tile_rep.target_name}",
+                    template=pt["template"],
+                    height=330,
+                )
+                fig_tile.update_layout(
+                    paper_bgcolor=pt["paper_bgcolor"],
+                    plot_bgcolor=pt["plot_bgcolor"],
+                    font=dict(color=pt["font_color"]),
+                    xaxis=dict(gridcolor=pt["grid_color"]),
+                    yaxis=dict(range=[0, 105], gridcolor=pt["grid_color"]),
+                )
+                st.plotly_chart(fig_tile, width="stretch")
+                st.dataframe(tdf, width="stretch", hide_index=True)
+
+                act1, act2 = st.columns(2)
+                with act1:
+                    if lead_t and st.button(
+                        f"🎯 Adopt #1 Tiled Lead ({lead_t.guide_seq}) & Scan",
+                        type="primary",
+                        width="stretch",
+                        key="adopt_tiled_lead_btn",
+                    ):
+                        st.session_state.active_guide = lead_t.guide_seq
+                        st.session_state.active_pam = tile_rep.pam_motif
+                        st.session_state.selected_disease_name = f"{tile_rep.target_name} (Tiled Lead)"
+                        st.session_state.trigger_scan = True
+                        st.toast(f"Adopted tiled lead {lead_t.guide_seq}!", icon="🧬")
+                        st.rerun()
+                with act2:
+                    if st.button("🏆 Send Top 5 to Batch Screener", width="stretch", key="send_tiled_to_batch_btn"):
+                        st.session_state.batch_guides_text = "\n".join(c.guide_seq for c in tile_rep.candidates[:5])
+                        st.toast("Top 5 tiled guides loaded into Batch Guide Screener!", icon="🏆")

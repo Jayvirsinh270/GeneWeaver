@@ -62,3 +62,17 @@ def test_tui_filter_and_fasta_scan(tmp_path):
     app.action_cycle_filter()
     assert app.risk_filter == "ALL"
 
+    # Test cycling nucleases updates PAM and guide length cleanly
+    assert app.nuclease_id == "sp_cas9"
+    app.action_cycle_nuclease()
+    assert app.nuclease_id == "hifi_cas9"
+    app.action_cycle_nuclease()
+    assert app.nuclease_id == "sa_cas9"
+    assert app.pam_motif == "NNGRRT"
+    assert len(app.target_guide) == 21
+    app.action_cycle_nuclease()
+    assert app.nuclease_id == "cas12a_cpf1"
+    assert app.pam_motif == "TTTV"
+    assert len(app.target_guide) == 23
+
+

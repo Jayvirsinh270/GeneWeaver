@@ -10,7 +10,7 @@ import pandas as pd
 
 from geneweaver.biology.gene_search import GENE_DATABASE, extract_and_design_sgrnas_for_gene
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
-from geneweaver.cli import cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene
+from geneweaver.cli import cmd_doctor, cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene, cmd_tile_gene
 from geneweaver.tui.app import GeneWeaverApp
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
 
@@ -207,4 +207,25 @@ def test_expanded_clinical_gene_database_and_new_cli_commands(tmp_path: Path, ca
     out_txt = capsys.readouterr().out
     assert "Multiplex" in out_txt
     assert "DSB-Free" in out_txt
+
+    # Test CLI tile-gene (CSV + JSON) and doctor
+    tile_csv = tmp_path / "hbb_tiled.csv"
+    tile_args = argparse.Namespace(
+        target="HBB",
+        nuclease="sp_cas9",
+        pam="",
+        top=8,
+        clean_only=True,
+        output=str(tile_csv),
+    )
+    cmd_tile_gene(tile_args)
+    assert tile_csv.exists()
+    with open(tile_csv, "r", encoding="utf-8") as fh:
+        t_rows = list(csv.DictReader(fh))
+    assert len(t_rows) >= 1
+
+    cmd_doctor(argparse.Namespace())
+    doc_out = capsys.readouterr().out
+    assert "Diagnostics" in doc_out
+
 

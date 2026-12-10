@@ -335,6 +335,25 @@ def test_api_multiplex_endpoints():
     assert res_free["overall_safety_score"] > res_dsb["overall_safety_score"]
 
 
+def test_api_guides_tile_endpoint():
+    from geneweaver.api.app import GuideTileRequest, tile_guides_endpoint
+    from geneweaver.biology.gene_search import GENE_DATABASE
+
+    req = GuideTileRequest(
+        target_dna_sequence=GENE_DATABASE["HBB"].target_exon_sequence,
+        target_name="HBB Exon 1",
+        nuclease_id="sp_cas9",
+        max_candidates=10,
+        require_cloning_clean=True,
+    )
+    res = tile_guides_endpoint(req)
+    assert res["target_name"] == "HBB Exon 1"
+    assert res["total_pams_found"] > 0
+    assert len(res["candidates"]) >= 1
+    assert res["top_lead"]["cloning_compatible"] is True
+
+
+
 
 
 

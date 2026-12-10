@@ -24,6 +24,7 @@ from geneweaver.biology.multiplex import (
     analyze_multiplex_panel,
     get_multiplex_clinical_cocktails,
 )
+from geneweaver.biology.guide_tiler import tile_sequence_sgrnas
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus
 from geneweaver.biology.primer import design_validation_primers
@@ -273,6 +274,16 @@ class MultiplexAnalyzeRequest(BaseModel):
     targets: List[MultiplexTargetItem] = Field(..., min_length=2, max_length=10)
     nuclease_id: str = Field("sp_cas9", description="Nuclease system ID")
     is_dsb_nuclease: bool = Field(True, description="True for DSB Cas9/Cas12a; False for Base/Prime/Nickase mode")
+
+
+class GuideTileRequest(BaseModel):
+    target_dna_sequence: str = Field(..., min_length=24, description="Gene or exon DNA sequence (>= 24 nt)")
+    target_name: str = Field("Target Locus", description="Display label for the tiled target")
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system ID")
+    pam_motif: Optional[str] = Field(None, description="Optional PAM motif override")
+    max_candidates: int = Field(25, ge=1, le=100)
+    require_cloning_clean: bool = Field(False, description="Filter out guides containing BsmBI/BsaI/TTTT sites")
+    check_local_specificity: bool = Field(True, description="Scan target sequence for local 1-3 mismatch paralog hits")
 
 
 # ----------------- API ENDPOINTS -----------------
@@ -1155,4 +1166,67 @@ def analyze_multiplex_endpoint(req: MultiplexAnalyzeRequest):
 @app.get("/api/v1/multiplex/cocktails", summary="List Curated Clinical Multiplex CRISPR Cocktails")
 def list_multiplex_cocktails():
     return get_multiplex_clinical_cocktails()
+
+
+@app.post("/api/v1/guides/tile", summary="Tile & Multi-Factor Rank All PAM-Anchored sgRNAs Across a Gene/Exon")
+def tile_guides_endpoint(req: GuideTileRequest):
+    try:
+        rep = tile_sequence_sgrnas(
+            sequence=req.target_dna_sequence,
+            target_name=req.target_name,
+            nuclease_id=req.nuclease_id,
+            pam_motif=req.pam_motif,
+            max_candidates=req.max_candidates,
+            require_cloning_clean=req.require_cloning_clean,
+            check_local_specificity=req.check_local_specificity,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "target_name": rep.target_name,
+        "sequence_length_bp": rep.sequence_length_bp,
+        "nuclease_id": rep.nuclease_id,
+        "nuclease_name": rep.nuclease_name,
+        "pam_motif": rep.pam_motif,
+        "total_pams_found": rep.total_pams_found,
+        "cloning_clean_count": rep.cloning_clean_count,
+        "executive_summary": rep.executive_summary,
+        "top_lead": (
+            {
+                "rank": rep.top_lead.rank,
+                "guide_seq": rep.top_lead.guide_seq,
+                "pam": rep.top_lead.pam,
+                "strand": rep.top_lead.strand,
+                "therapeutic_score": rep.top_lead.therapeutic_score,
+                "on_target_score": rep.top_lead.on_target_score,
+                "frameshift_pct": rep.top_lead.frameshift_pct,
+                "cloning_compatible": rep.top_lead.cloning_compatible,
+            }
+            if rep.top_lead
+            else None
+        ),
+        "candidates": [
+            {
+                "rank": c.rank,
+                "guide_seq": c.guide_seq,
+                "pam": c.pam,
+                "strand": c.strand,
+                "cut_pos": c.cut_pos,
+                "cds_position_pct": c.cds_position_pct,
+                "on_target_score": c.on_target_score,
+                "on_target_tier": c.on_target_tier,
+                "frameshift_pct": c.frameshift_pct,
+                "mmej_share_pct": c.mmej_share_pct,
+                "gc_pct": c.gc_pct,
+                "melting_temp_c": c.melting_temp_c,
+                "cloning_compatible": c.cloning_compatible,
+                "cloning_hazards": c.cloning_hazards,
+                "local_off_targets": c.local_off_targets,
+                "therapeutic_score": c.therapeutic_score,
+                "design_notes": c.design_notes,
+            }
+            for c in rep.candidates
+        ],
+    }
 

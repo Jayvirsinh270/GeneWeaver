@@ -152,23 +152,49 @@ def render_patient_variants_workspace(is_light: bool, is_simple: bool = False) -
             st.metric("Mutant-Only Preference" if is_simple else "Allele Selectivity", f"{sel_ratio}x", delta="Targets Variant Only" if (is_simple and sel_ratio >= 10) else ("Discriminatory Power" if sel_ratio >= 10 else ("Cuts Both Equally" if is_simple else "Non-selective")))
 
         if top_impact:
-            fig_comp = go.Figure(data=[
-                go.Bar(
-                    x=["Reference (WT) Allele", "Patient (ALT) Allele"],
-                    y=[top_impact.ref_affinity_score, top_impact.alt_affinity_score],
-                    marker_color=["#4F46E5", "#E11D48" if top_impact.alt_affinity_score < 10 else "#059669"],
-                    text=[f"{top_impact.ref_affinity_score}%", f"{top_impact.alt_affinity_score}%"],
-                    textposition="auto",
-                )
-            ])
+            if len(dossier.impacted_variants) == 1:
+                fig_comp = go.Figure(data=[
+                    go.Bar(
+                        x=["Reference (WT) Allele", "Patient (ALT) Allele"],
+                        y=[top_impact.ref_affinity_score, top_impact.alt_affinity_score],
+                        marker_color=["#4F46E5", "#E11D48" if top_impact.alt_affinity_score < 10 else "#059669"],
+                        text=[f"{top_impact.ref_affinity_score}%", f"{top_impact.alt_affinity_score}%"],
+                        textposition="auto",
+                    )
+                ])
+            else:
+                v_labels = [
+                    f"{imp.variant.variant_id} ({imp.variant.chrom}:{imp.variant.pos})"
+                    for imp in dossier.impacted_variants
+                ]
+                fig_comp = go.Figure(data=[
+                    go.Bar(
+                        name="Reference (WT) Allele",
+                        x=v_labels,
+                        y=[imp.ref_affinity_score for imp in dossier.impacted_variants],
+                        marker_color="#4F46E5",
+                        text=[f"{imp.ref_affinity_score}%" for imp in dossier.impacted_variants],
+                        textposition="auto",
+                    ),
+                    go.Bar(
+                        name="Patient (ALT) Allele",
+                        x=v_labels,
+                        y=[imp.alt_affinity_score for imp in dossier.impacted_variants],
+                        marker_color="#0D9488",
+                        text=[f"{imp.alt_affinity_score}%" for imp in dossier.impacted_variants],
+                        textposition="auto",
+                    ),
+                ])
+                fig_comp.update_layout(barmode="group")
+
             fig_comp.update_layout(
-                title="CRISPR Cleavage Affinity: Reference vs Patient Variant Allele",
+                title="CRISPR Cleavage Affinity: Reference vs Patient Variant Allele(s)",
                 template=pt["template"],
                 paper_bgcolor=pt["paper_bgcolor"],
                 plot_bgcolor=pt["plot_bgcolor"],
                 font=dict(color=pt["font_color"]),
-                height=290,
-                yaxis=dict(title="Predicted Cleavage Affinity (%)", range=[0, 105], gridcolor=pt["grid_color"]),
+                height=310,
+                yaxis=dict(title="Predicted Cleavage Affinity (%)", range=[0, 108], gridcolor=pt["grid_color"]),
             )
             st.plotly_chart(fig_comp, width="stretch")
 
@@ -185,7 +211,15 @@ def render_patient_variants_workspace(is_light: bool, is_simple: bool = False) -
                     "Selectivity": f"{imp.allele_selectivity_ratio}x",
                     "Recommendation": imp.recommendation,
                 })
-            st.dataframe(pd.DataFrame(v_rows), width="stretch", hide_index=True)
+            v_df = pd.DataFrame(v_rows)
+            st.dataframe(v_df, width="stretch", hide_index=True)
+            st.download_button(
+                "📥 Export Patient Variant Audit (.csv)",
+                data=v_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"geneweaver_patient_variant_audit_{guide_v[:10]}.csv",
+                mime="text/csv",
+                key="dl_patient_vcf_audit_csv",
+            )
 
         if dossier.key_findings:
             st.markdown("##### 🔍 Key Clinical Findings")

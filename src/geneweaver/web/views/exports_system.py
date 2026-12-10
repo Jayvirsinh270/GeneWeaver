@@ -16,6 +16,7 @@ from geneweaver.api.app import (
     BaseEditRequest,
     BatchScreenRequest,
     DeliverySimRequest,
+    GuideTileRequest,
     IndelPredictRequest,
     MultiplexAnalyzeRequest,
     OnTargetRequest,
@@ -28,6 +29,7 @@ from geneweaver.api.app import (
     predict_repair_endpoint,
     simulate_base_edit_endpoint,
     simulate_delivery_endpoint,
+    tile_guides_endpoint,
 )
 from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
@@ -70,6 +72,8 @@ def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
             res = predict_repair_endpoint(IndelPredictRequest(**payload))
         elif endpoint == "/api/v1/multiplex/analyze":
             res = analyze_multiplex_endpoint(MultiplexAnalyzeRequest(**payload))
+        elif endpoint == "/api/v1/guides/tile":
+            res = tile_guides_endpoint(GuideTileRequest(**payload))
         else:
             res = simulate_delivery_endpoint(DeliverySimRequest(**payload))
 
@@ -109,7 +113,7 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
             m = st.session_state.metrics
 
             st.markdown("Save and export your findings in lab-ready formats:" if is_simple else "Download formatted clinical deliverables and genome browser tracks:")
-            exp1, exp2, exp3, exp4, exp5 = st.columns(5)
+            exp1, exp2, exp3, exp4, exp5, exp6 = st.columns(6)
 
             with exp1:
                 st.download_button(
@@ -224,6 +228,24 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                     mime="text/plain",
                     width="stretch",
                 )
+
+            with exp6:
+                json_bundle = {
+                    "geneweaver_version": __version__,
+                    "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "metrics": {
+                        k: v for k, v in m.items()
+                        if isinstance(v, (str, int, float, bool, list, dict))
+                    },
+                    "hits": df.to_dict(orient="records"),
+                }
+                st.download_button(
+                    label="🧾 JSON Bundle",
+                    data=json.dumps(json_bundle, indent=2),
+                    file_name=f"geneweaver_audit_bundle_{m['guide_used']}.json",
+                    mime="application/json",
+                    width="stretch",
+                )
         elif st.session_state.scan_completed:
             st.info("Zero off-target mutations detected to export. Target sequence is 100% specific!")
         else:
@@ -280,6 +302,12 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "edit_offset_from_nick": 4,
                 "desired_sequence": "T",
                 "pbs_length": 13,
+            },
+            "/api/v1/guides/tile": {
+                "target_dna_sequence": f"ACGTACGT{guide_20}AGGTTACGCTAACAGTTGCTTTTATCACAGGACGT",
+                "target_name": "Exon Demo",
+                "nuclease_id": "sp_cas9",
+                "max_candidates": 10,
             },
             "/api/v1/multiplex/analyze": {
                 "targets": [
@@ -499,5 +527,75 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                         st.session_state.scan_completed = True
                         st.toast(f"Restored scan for {h['guide']}", icon="🕒")
                         st.rerun()
+
+            if len(history) >= 2:
+                st.markdown("---")
+                st.subheader("⚖️ Side-by-Side Session Scan Comparison")
+                st.caption("Compare safety, on-target efficacy, and off-target burden across any two runs in your session:")
+                run_labels = [
+                    f"#{i + 1}: {h['guide'][:10]}… | {h['nuclease']} ({h['time']})"
+                    for i, h in enumerate(history)
+                ]
+                cmp_c1, cmp_c2 = st.columns(2)
+                with cmp_c1:
+                    idx_a = st.selectbox("Baseline Run A", options=list(range(len(history))), index=0, format_func=lambda i: run_labels[i], key="hist_cmp_a")
+                with cmp_c2:
+                    idx_b = st.selectbox("Comparison Run B", options=list(range(len(history))), index=1, format_func=lambda i: run_labels[i], key="hist_cmp_b")
+
+                run_a = history[idx_a]
+                run_b = history[idx_b]
+                m_a = run_a.get("metrics", {})
+                m_b = run_b.get("metrics", {})
+
+                d1, d2, d3, d4 = st.columns(4)
+                with d1:
+                    st.metric("On-Target Delta (B − A)", f"{run_b['on_target']}/100", delta=f"{run_b['on_target'] - run_a['on_target']:+.1f} pts")
+                with d2:
+                    st.metric("Off-Targets (B − A)", f"{run_b['candidates']}", delta=f"{run_b['candidates'] - run_a['candidates']:+d} hits", delta_color="inverse")
+                with d3:
+                    st.metric("High-Risk (B − A)", f"{run_b['high_risk']}", delta=f"{run_b['high_risk'] - run_a['high_risk']:+d} sites", delta_color="inverse")
+                with d4:
+                    ind_a = float(m_a.get("fda_feasibility", 0.0))
+                    ind_b = float(m_b.get("fda_feasibility", 0.0))
+                    st.metric("FDA IND Feasibility (B)", f"{ind_b}/100", delta=f"{ind_b - ind_a:+.1f} pts")
+
+                cmp_metrics = ["On-Target Score", "Total Candidates", "High-Risk Sites", "Exonic Hits", "FDA Feasibility"]
+                fig_cmp = go.Figure(data=[
+                    go.Bar(
+                        name=f"Run A ({run_a['guide'][:8]}…)",
+                        x=cmp_metrics,
+                        y=[
+                            run_a["on_target"],
+                            run_a["candidates"],
+                            run_a["high_risk"],
+                            int(m_a.get("exonic_hits_count", 0)),
+                            float(m_a.get("fda_feasibility", 0.0)),
+                        ],
+                        marker_color="#64748B",
+                    ),
+                    go.Bar(
+                        name=f"Run B ({run_b['guide'][:8]}…)",
+                        x=cmp_metrics,
+                        y=[
+                            run_b["on_target"],
+                            run_b["candidates"],
+                            run_b["high_risk"],
+                            int(m_b.get("exonic_hits_count", 0)),
+                            float(m_b.get("fda_feasibility", 0.0)),
+                        ],
+                        marker_color="#4F46E5",
+                    ),
+                ])
+                fig_cmp.update_layout(
+                    barmode="group",
+                    title="Historical Scan Comparison (Run A vs. Run B)",
+                    template=pt["template"],
+                    paper_bgcolor=pt["paper_bgcolor"],
+                    plot_bgcolor=pt["plot_bgcolor"],
+                    font=dict(color=pt["font_color"]),
+                    height=300,
+                    yaxis=dict(gridcolor=pt["grid_color"]),
+                )
+                st.plotly_chart(fig_cmp, width="stretch")
         else:
             st.info("No scan history recorded yet in this session.")
