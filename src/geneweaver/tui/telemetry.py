@@ -5,7 +5,6 @@ using NVIDIA Management Library (NVML / pynvml).
 Includes a simulated fallback provider for testing environments without active NVIDIA drivers.
 """
 
-import time
 import random
 from dataclasses import dataclass
 from typing import List, Optional

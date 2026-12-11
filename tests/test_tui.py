@@ -75,4 +75,13 @@ def test_tui_filter_and_fasta_scan(tmp_path):
     assert app.pam_motif == "TTTV"
     assert len(app.target_guide) == 23
 
+    # Test cycling clinical presets preserves active nuclease guide length
+    app.action_cycle_preset()
+    assert app.active_preset_name == "Casgevy (BCL11A)"
+    assert len(app.target_guide) == 23
+    out_csv = tmp_path / "tui_export.csv"
+    written = app.export_candidates_csv(str(out_csv))
+    assert written == str(out_csv)
+    assert out_csv.exists()
+
 

@@ -294,3 +294,17 @@ def evaluate_nuclease_compatibility(
         warnings=warnings,
         advantages=advantages,
     )
+
+
+def normalize_guide_for_nuclease(guide_seq: str, nuclease_id: str = "sp_cas9") -> str:
+    """
+    Adapts an existing guide spacer to the required nucleotide length of `nuclease_id`,
+    truncating or 3'-padding deterministically when switching nuclease architectures.
+    """
+    profile = NUCLEASE_REGISTRY.get(nuclease_id, NUCLEASE_REGISTRY["sp_cas9"])
+    clean = "".join(ch for ch in (guide_seq or "").upper().strip() if ch in ("A", "C", "G", "T"))
+    target_len = profile.guide_length_nt
+    if len(clean) < target_len:
+        return clean.ljust(target_len, "A")
+    return clean[:target_len]
+

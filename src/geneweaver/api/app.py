@@ -8,7 +8,7 @@ Includes auto-generated Swagger UI (/docs) and OpenAPI specification.
 import base64
 import os
 import time
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, List, Optional
 from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -25,6 +25,10 @@ from geneweaver.biology.multiplex import (
     get_multiplex_clinical_cocktails,
 )
 from geneweaver.biology.guide_tiler import tile_sequence_sgrnas
+from geneweaver.biology.hdr_designer import (
+    design_hdr_donor,
+    get_clinical_hdr_benchmarks,
+)
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus
 from geneweaver.biology.primer import design_validation_primers
@@ -43,14 +47,11 @@ from geneweaver.biology.delivery_sim import (
 )
 from geneweaver.biology.nucleases import (
     get_supported_nucleases,
-    evaluate_nuclease_compatibility,
-    NUCLEASE_REGISTRY
 )
 from geneweaver.biology.base_editor import (
     get_supported_base_editors,
     simulate_base_editing,
     design_pegrna,
-    BASE_EDITOR_REGISTRY
 )
 from geneweaver.biology.dual_guide import (
     simulate_dual_guide_excision,
@@ -59,18 +60,12 @@ from geneweaver.biology.dual_guide import (
 )
 from geneweaver.biology.variant_analyzer import (
     GenomicVariant,
-    VariantImpactReport,
-    PersonalizedAuditDossier,
     parse_vcf_lines,
-    analyze_variant_crispr_impact,
     compute_allele_specific_window,
     audit_patient_variants,
     get_clinvar_benchmark_variants,
 )
 from geneweaver.biology.epigenetic import (
-    ModulationModality,
-    EffectorDomain,
-    EffectorProfile,
     EFFECTOR_PROFILES,
     simulate_epigenetic_modulation,
     generate_promoter_window_profile,
@@ -80,7 +75,6 @@ from geneweaver.biology.gene_search import (
     search_genes_and_diseases,
     search_genes_with_ensembl,
     extract_and_design_sgrnas_for_gene,
-    GENE_DATABASE,
 )
 from geneweaver.biology import ensembl_client
 
@@ -170,8 +164,8 @@ class BatchScreenRequest(BaseModel):
 
 
 class DeliverySimRequest(BaseModel):
-    cell_type: str = Field("HSC (Hematopoietic Stem Cells)", description="Target patient cell/organ system")
-    delivery_modality: str = Field("LNP (Lipid Nanoparticles)", description="Delivery vector: LNP, AAV, Electroporation, VLP")
+    cell_type: str = Field(list(CELL_TYPE_PROFILES.keys())[0], description="Target patient cell/organ system")
+    delivery_modality: str = Field(list(DELIVERY_MODALITIES.keys())[0], description="Delivery vector: LNP, AAV, Electroporation, VLP")
     on_target_score: float = Field(80.0, ge=0.0, le=100.0)
     high_risk_off_targets: int = Field(0, ge=0)
 
@@ -286,6 +280,20 @@ class GuideTileRequest(BaseModel):
     check_local_specificity: bool = Field(True, description="Scan target sequence for local 1-3 mismatch paralog hits")
 
 
+class HDRDesignRequest(BaseModel):
+    target_context_dna: str = Field(..., min_length=40, description="Genomic DNA centered around DSB (>= 40 nt)")
+    cut_index: int = Field(..., ge=10, description="0-based cleavage coordinate inside target_context_dna")
+    edit_type: str = Field("SUBSTITUTION", description="SUBSTITUTION, INSERTION, or DELETION")
+    desired_sequence: str = Field("A", description="Replacement or inserted DNA sequence")
+    edit_offset_from_cut: int = Field(0, ge=-25, le=25, description="Offset from DSB cut_index in bp")
+    delete_length: int = Field(1, ge=1, le=50, description="Number of bases deleted for DELETION edits")
+    donor_format: str = Field("ASYMMETRIC_SSODN", description="ASYMMETRIC_SSODN, SYMMETRIC_SSODN, or DSDNA_CASSETTE")
+    pam_motif: str = Field("NGG", description="Target PAM motif")
+    pam_orientation: str = Field("3_PRIME", description="3_PRIME or 5_PRIME")
+    silent_pam_block: bool = Field(True, description="Attempt synonymous silent PAM-blocking mutation")
+    reading_frame_offset: Optional[int] = Field(0, ge=0, le=2, description="0/1/2 coding frame or null for non-coding")
+
+
 # ----------------- API ENDPOINTS -----------------
 
 @app.get("/", summary="Root Health & Metadata")
@@ -310,6 +318,7 @@ def root():
             "pcr_validation_primer_synthesis_with_qc",
             "nhej_mmej_indel_outcome_prediction",
             "wet_lab_amplicon_fastq_validation",
+            "hdr_knockin_donor_and_silent_pam_shield",
             "clinical_gene_disease_search"
         ]
     }
@@ -1228,5 +1237,71 @@ def tile_guides_endpoint(req: GuideTileRequest):
             }
             for c in rep.candidates
         ],
+    }
+
+
+@app.get("/api/v1/hdr/presets", summary="List Curated Clinical HDR Knock-In Benchmarks")
+def list_hdr_presets():
+    return get_clinical_hdr_benchmarks()
+
+
+@app.post("/api/v1/hdr/design", summary="Design HDR ssODN/dsDNA Donor Template with Silent PAM Shield")
+def design_hdr_endpoint(req: HDRDesignRequest):
+    try:
+        res = design_hdr_donor(
+            target_context_dna=req.target_context_dna,
+            cut_index=req.cut_index,
+            edit_type=req.edit_type,
+            desired_sequence=req.desired_sequence,
+            edit_offset_from_cut=req.edit_offset_from_cut,
+            delete_length=req.delete_length,
+            donor_format=req.donor_format,
+            pam_motif=req.pam_motif,
+            pam_orientation=req.pam_orientation,
+            silent_pam_block=req.silent_pam_block,
+            reading_frame_offset=req.reading_frame_offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "donor_format": res.donor_format,
+        "edit_type": res.edit_type,
+        "cut_index": res.cut_index,
+        "edit_distance_from_cut_bp": res.edit_distance_from_cut_bp,
+        "left_arm_seq": res.left_arm_seq,
+        "payload_seq": res.payload_seq,
+        "right_arm_seq": res.right_arm_seq,
+        "full_donor_seq": res.full_donor_seq,
+        "antisense_donor_seq": res.antisense_donor_seq,
+        "total_donor_length_bp": res.total_donor_length_bp,
+        "left_arm_gc_pct": res.left_arm_gc_pct,
+        "right_arm_gc_pct": res.right_arm_gc_pct,
+        "predicted_hdr_efficiency_pct": res.predicted_hdr_efficiency_pct,
+        "hdr_quality_tier": res.hdr_quality_tier,
+        "re_cut_risk_prevented": res.re_cut_risk_prevented,
+        "silent_mutation": {
+            "applied": res.silent_mutation.applied,
+            "position_in_context": res.silent_mutation.position_in_context,
+            "original_base": res.silent_mutation.original_base,
+            "mutated_base": res.silent_mutation.mutated_base,
+            "original_codon": res.silent_mutation.original_codon,
+            "mutated_codon": res.silent_mutation.mutated_codon,
+            "amino_acid": res.silent_mutation.amino_acid,
+            "mechanism": res.silent_mutation.mechanism,
+        },
+        "diagnostic_enzymes": [
+            {
+                "enzyme": d.enzyme,
+                "recognition_seq": d.recognition_seq,
+                "change_type": d.change_type,
+                "wt_count": d.wt_count,
+                "hdr_count": d.hdr_count,
+            }
+            for d in res.diagnostic_enzymes
+        ],
+        "synthesis_modality": res.synthesis_modality,
+        "biophysical_notes": res.biophysical_notes,
+        "clinical_guidance": res.clinical_guidance,
     }
 

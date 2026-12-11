@@ -5,7 +5,7 @@ and live Ensembl genomic locus slices with matching BED/exon annotation indexes.
 """
 
 import os
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 from geneweaver.biology.annotator import GenomicAnnotationIndex
 from geneweaver.biology.ensembl_client import DEFAULT_CACHE_DIR, fetch_ensembl_locus_fasta
 from geneweaver.biology.gene_search import GENE_DATABASE, TargetGeneEntry

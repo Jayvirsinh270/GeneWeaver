@@ -22,7 +22,7 @@ from geneweaver.biology.gene_search import (
     search_genes_with_ensembl,
     extract_and_design_sgrnas_for_gene,
 )
-from geneweaver.biology.nucleases import get_supported_nucleases
+from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.presets import CLINICAL_PRESETS, calculate_gc_content, estimate_melting_temp
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
@@ -157,11 +157,7 @@ with st.sidebar:
         st.session_state.active_nuclease = sel_nuc
         n_prof = nuc_dict[sel_nuc]
         st.session_state.active_pam = n_prof.canonical_pam
-        if len(st.session_state.active_guide) != n_prof.guide_length_nt:
-            if len(st.session_state.active_guide) < n_prof.guide_length_nt:
-                st.session_state.active_guide = st.session_state.active_guide.ljust(n_prof.guide_length_nt, "A")
-            else:
-                st.session_state.active_guide = st.session_state.active_guide[:n_prof.guide_length_nt]
+        st.session_state.active_guide = normalize_guide_for_nuclease(st.session_state.active_guide, sel_nuc)
         st.rerun()
 
     st.markdown("---")
@@ -222,6 +218,7 @@ with st.sidebar:
                         max_candidates=2,
                         pam_orientation=active_n.pam_orientation,
                         guide_length=active_n.guide_length_nt,
+                        nuclease_id=active_n.id,
                     )
                     for ac in auto_cands:
                         if st.button(
@@ -307,7 +304,7 @@ with st.sidebar:
     guide_len = len(raw_guide)
     gc_pct = calculate_gc_content(raw_guide)
     tm_est = estimate_melting_temp(raw_guide)
-    on_target_preview = evaluate_on_target_efficiency(raw_guide, curr_nuc.canonical_pam)
+    on_target_preview = evaluate_on_target_efficiency(raw_guide, curr_nuc.canonical_pam, nuclease_id=curr_nuc.id)
 
     diag_color = "#059669" if guide_len == req_len else ("#D97706" if guide_len < req_len else "#E11D48")
     eff_color = "#059669" if on_target_preview.score >= 70 else ("#D97706" if on_target_preview.score >= 50 else "#E11D48")

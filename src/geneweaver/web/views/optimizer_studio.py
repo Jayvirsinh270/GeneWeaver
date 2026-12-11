@@ -88,7 +88,21 @@ def render_optimizer_workspace(
         )
 
         try:
-            dossier = repair_and_optimize_guide(raw_guide[:20].ljust(20, "A"), raw_pam[:3])
+            active_disease = str(st.session_state.get("selected_disease_name", "")).upper()
+            matched_flank = next(
+                (
+                    entry.target_exon_sequence
+                    for sym, entry in GENE_DATABASE.items()
+                    if sym in active_disease or raw_guide[:20] in entry.target_exon_sequence
+                ),
+                None,
+            )
+            dossier = repair_and_optimize_guide(
+                raw_guide,
+                raw_pam,
+                locus_flank=matched_flank,
+                nuclease_id=nuclease_id,
+            )
             best = dossier.best_candidate
 
             st.markdown(

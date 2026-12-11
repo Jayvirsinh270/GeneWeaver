@@ -5,7 +5,6 @@ Uses page-locked pinned host memory (cuda.pinned_array) and double-buffering wit
 """
 
 import numpy as np
-from typing import Optional, Tuple
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
 
 

@@ -5,7 +5,7 @@ Enables hardware-level bitwise XOR and population count (POPC) alignment.
 """
 
 import numpy as np
-from typing import Tuple, List
+from typing import Tuple
 
 # 2-bit mapping: A=00, C=01, G=10, T=11
 BASE_TO_2BIT = {

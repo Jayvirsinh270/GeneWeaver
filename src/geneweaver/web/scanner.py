@@ -13,7 +13,7 @@ import streamlit as st
 from geneweaver.exceptions import InvalidGuideError, InvalidPamError, FastaParseError
 from geneweaver.parser.validator import validate_and_clean_guide, validate_and_clean_pam, validate_fasta_file
 from geneweaver.parser.fasta_streamer import FastaStreamer
-from geneweaver.biology.cfd import extract_guide_and_pam_for_cfd, score_hit_cfd
+from geneweaver.biology.cfd import score_hit_cfd
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.annotator import annotate_genomic_locus, GenomicAnnotationIndex
 from geneweaver.biology.delivery_sim import simulate_in_vivo_delivery
@@ -127,7 +127,7 @@ def execute_alignment_scan(
     if progress_bar is not None:
         progress_bar.progress(72, text="Computing Doench '16, Hsu-Zhang, CFD & chromatin scores...")
 
-    on_target_assessment = evaluate_on_target_efficiency(clean_guide, clean_pam)
+    on_target_assessment = evaluate_on_target_efficiency(clean_guide, clean_pam, nuclease_id=curr_nuc.id)
     nuc_assessment = evaluate_nuclease_compatibility(curr_nuc.id, clean_guide, clean_pam)
 
     scored_records = []

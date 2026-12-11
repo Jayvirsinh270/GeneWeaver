@@ -353,6 +353,45 @@ def test_api_guides_tile_endpoint():
     assert res["top_lead"]["cloning_compatible"] is True
 
 
+def test_api_hdr_design_and_delivery_defaults():
+    from geneweaver.api.app import (
+        DeliverySimRequest,
+        HDRDesignRequest,
+        design_hdr_endpoint,
+        list_hdr_presets,
+        simulate_delivery_endpoint,
+    )
+    from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
+
+    # Canonical defaults must match profile keys directly
+    d_req = DeliverySimRequest()
+    assert d_req.cell_type in CELL_TYPE_PROFILES
+    assert d_req.delivery_modality in DELIVERY_MODALITIES
+    d_res = simulate_delivery_endpoint(d_req)
+    assert d_res["fda_ind_feasibility_score"] > 0
+
+    presets = list_hdr_presets()
+    assert "hbb_sickle_correction" in presets
+    assert "ecori_rflp_tag" in presets
+
+    eco = presets["ecori_rflp_tag"]
+    h_req = HDRDesignRequest(
+        target_context_dna=str(eco["context_dna"]),
+        cut_index=int(eco["cut_index"]),
+        edit_type="INSERTION",
+        desired_sequence="GAATTC",
+        edit_offset_from_cut=0,
+        donor_format="ASYMMETRIC_SSODN",
+        silent_pam_block=True,
+        reading_frame_offset=None,
+    )
+    h_res = design_hdr_endpoint(h_req)
+    assert h_res["payload_seq"] == "GAATTC"
+    assert h_res["re_cut_risk_prevented"] is True
+    assert any(d["enzyme"] == "EcoRI" and d["change_type"] == "GAINED" for d in h_res["diagnostic_enzymes"])
+
+
+
 
 
 

@@ -180,9 +180,8 @@ def tile_sequence_sgrnas(
                 fwd_cut_pos = max(0, seq_len - 1 - (i + rel_cut_in_win))
             cds_pct = round((fwd_cut_pos / max(1, seq_len - 1)) * 100.0, 1)
 
-            # Evaluate Doench '16 (using canonical 20-nt anchor for non-20nt nucleases)
-            eval_seq = guide_seq[:20] if g_len >= 20 else guide_seq.ljust(20, "A")
-            ot_eval = evaluate_on_target_efficiency(eval_seq, cand_pam)
+            # Evaluate Doench '16 / nuclease-aware on-target cleavage score
+            ot_eval = evaluate_on_target_efficiency(guide_seq, cand_pam, nuclease_id=nuc.id)
             gc_pct = calculate_gc_content(guide_seq)
             tm_c = estimate_melting_temp(guide_seq)
 

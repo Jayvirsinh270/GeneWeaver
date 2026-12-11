@@ -275,13 +275,13 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
         with st.expander(
             "🧬 **Interactive 3D Picture of the CRISPR Scissors Cutting DNA**"
             if is_simple
-            else "🧬 **3D Macromolecular Cas9 Cleavage Pocket Viewer (PDB: 4UN3)**",
+            else f"🧬 **3D Macromolecular {n_name} Cleavage Pocket Viewer**",
             expanded=True,
         ):
             st.caption(
-                "Drag to rotate and scroll to zoom! This 3D molecule shows the Cas9 protein holding your DNA guide inside its cutting pocket."
+                f"Drag to rotate and scroll to zoom! This 3D molecule shows {n_name} holding your DNA guide inside its cutting pocket."
                 if is_simple
-                else "Interactive WebGL 3D model of the SpCas9 ribonucleoprotein complex showing steric mismatch clashes inside the catalytic pocket:"
+                else f"Interactive WebGL 3D model of the {n_name} ribonucleoprotein complex showing steric mismatch clashes inside the catalytic pocket:"
             )
             mol_html = generate_3dmol_html(
                 target_guide=target_g,
@@ -289,6 +289,8 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
                 mismatch_positions=mismatch_positions,
                 height=520,
                 theme=theme_mode,
+                nuclease_id=st.session_state.metrics.get("nuclease_id", "sp_cas9"),
+                nuclease_name=n_name,
             )
             components.html(mol_html, height=530)
 

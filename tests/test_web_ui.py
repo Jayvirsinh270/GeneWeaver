@@ -226,4 +226,40 @@ def test_simple_mode_renders_all_workspaces_with_plain_guides():
         assert "Simple Guide" in md_joined, f"Expected plain-English Simple Guide card in workspace {ws}"
 
 
+def test_hdr_designer_tab_and_nuclease_3d_viewer():
+    from geneweaver.web.structure_viewer import generate_3dmol_html
+
+    # Nuclease-aware 3Dmol crystal models
+    html_sa = generate_3dmol_html(nuclease_id="sa_cas9", mismatch_positions=[2, 14], theme="light")
+    assert "PDB: 5CZZ" in html_sa
+    assert "2 Mismatch(es)" in html_sa
+
+    html_c12 = generate_3dmol_html(nuclease_id="cas12a_cpf1", mismatch_positions=[], theme="dark")
+    assert "PDB: 5B43" in html_c12
+    assert "0 Mismatches" in html_c12
+
+    at = AppTest.from_file(APP_PATH, default_timeout=25)
+    at.run()
+    assert not at.exception
+
+    # Exercise HDR Knock-In Donor Designer tab & Send to FASTQ Validator
+    at.segmented_control(key="workspace_nav").set_value("🧪 Repair & FASTQ").run()
+    assert not at.exception
+    at.button(key="btn_hdr_ecori").click().run()
+    assert not at.exception
+    at.button(key="hdr_to_fastq_btn").click().run()
+    assert not at.exception
+    assert "GAATTC" in at.session_state["repair_hdr_donor"]
+
+    # Exercise /api/v1/hdr/design in Exports & API playground
+    at.segmented_control(key="workspace_nav").set_value("📦 Exports & API").run()
+    assert not at.exception
+    at.selectbox(key="api_pg_endpoint").set_value("/api/v1/hdr/design").run()
+    at.button(key="api_pg_run_btn").click().run()
+    assert not at.exception
+    assert at.session_state["api_pg_result"]["status_code"] == 200
+    assert at.session_state["api_pg_result"]["response"]["payload_seq"] == "GAATTC"
+
+
+
 

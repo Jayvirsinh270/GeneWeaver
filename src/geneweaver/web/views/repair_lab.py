@@ -2,10 +2,16 @@
 Workspace 6: Post-Cut NHEJ/MMEJ DNA Repair Predictor & Wet-Lab Amplicon FASTQ Validator.
 """
 
+import html
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from geneweaver.biology.hdr_designer import (
+    HDR_DONOR_FORMATS,
+    design_hdr_donor,
+    get_clinical_hdr_benchmarks,
+)
 from geneweaver.biology.indel_predictor import (
     resolve_locus_repair_context,
     predict_repair_outcomes,
@@ -18,7 +24,7 @@ from geneweaver.biology.fastq_analyzer import (
 from geneweaver.web.styles import get_plotly_theme, render_banner, render_simple_guide
 
 
-def _resolve_active_target_context(raw_guide: str, raw_pam: str, curr_nuc, fasta_path: str):
+def _resolve_active_target_context(raw_guide: str, raw_pam: str, curr_nuc, fasta_path: str, flank_bp: int = 32):
     """Builds repair context DNA from active scan hit #1 (if scanned) or sidebar guide/nuclease."""
     df_hits = st.session_state.get("df_hits")
     m_cur = st.session_state.get("metrics") or {}
@@ -46,7 +52,7 @@ def _resolve_active_target_context(raw_guide: str, raw_pam: str, curr_nuc, fasta
         cut_pos=cut_pos,
         locus_seq=locus_seq,
         coord_offset=coord_offset,
-        flank_bp=32,
+        flank_bp=flank_bp,
     )
 
 
@@ -123,9 +129,10 @@ def render_repair_lab_workspace(
         c_pos = int(st.session_state.get("repair_ref_cut", default_cut))
         st.session_state["repair_hdr_donor"] = ref_seq[:c_pos] + "GAATTC" + ref_seq[c_pos:]
 
-    sub_pred, sub_fastq = st.tabs([
+    sub_pred, sub_fastq, sub_hdr = st.tabs([
         "🧬 How DNA Heals After Cutting" if is_simple else "🧬 Post-Cut NHEJ / MMEJ Repair Predictor",
         "🧪 Check Real Lab Sequencing (.fastq)" if is_simple else "🧪 Wet-Lab Amplicon .fastq Validator",
+        "🩹 Design DNA Repair Patch (HDR)" if is_simple else "🩹 HDR Knock-In Donor Designer",
     ])
 
     # ==================================================================
@@ -594,3 +601,291 @@ def render_repair_lab_workspace(
                                 mime="text/plain",
                                 width="stretch",
                             )
+
+    # ==================================================================
+    # SUBTAB 3: HDR KNOCK-IN DONOR & SILENT PAM-SHIELD DESIGNER
+    # ==================================================================
+    with sub_hdr:
+        st.subheader(
+            "🩹 Design a DNA Repair Patch (Fix a Letter or Insert a Tag)"
+            if is_simple
+            else "🩹 HDR Knock-In Donor Designer & Silent PAM-Shield Architect"
+        )
+        st.caption(
+            "To replace broken DNA letters cleanly (or insert a gene tag), cells need a custom DNA repair template ('donor') with matching left & right velcro arms."
+            if is_simple
+            else "Designs asymmetric (Richardson '16) and symmetric ssODN or dsDNA HDR templates, automatically engineers synonymous PAM-blocking shield mutations to stop Cas9 re-cutting, and detects diagnostic RFLP restriction sites."
+        )
+        render_simple_guide(
+            is_simple,
+            "How the DNA Repair Patch Works",
+            "Think of an HDR donor like a replacement cloth patch with matching DNA on both sides of your new sequence.",
+            bullets=[
+                "<strong>Homology Arms:</strong> Matching left &amp; right DNA handles that guide the cell to paste your patch at the exact cut.",
+                "<strong>Silent PAM Shield:</strong> Disguises the safety lock so Cas9 does not re-cut the newly fixed DNA!",
+            ],
+        )
+
+        hdr_benchmarks = get_clinical_hdr_benchmarks()
+        if "hdr_ctx_input" not in st.session_state:
+            b0 = hdr_benchmarks["hbb_sickle_correction"]
+            st.session_state["hdr_ctx_input"] = str(b0["context_dna"])
+            st.session_state["hdr_cut_input"] = int(b0["cut_index"])
+            st.session_state["hdr_edit_type"] = str(b0["edit_type"])
+            st.session_state["hdr_edit_offset"] = int(b0["edit_offset"])
+            st.session_state["hdr_desired_seq"] = str(b0["desired_seq"])
+            st.session_state["hdr_del_len"] = int(b0["delete_length"])
+            st.session_state["hdr_format_sel"] = str(b0["donor_format"])
+
+        hb1, hb2, hb3, hb4 = st.columns(4)
+        with hb1:
+            if st.button("🩸 HBB Sickle Fix (E6V→E6)", width="stretch", key="btn_hdr_hbb"):
+                b = hdr_benchmarks["hbb_sickle_correction"]
+                st.session_state["hdr_ctx_input"] = str(b["context_dna"])
+                st.session_state["hdr_cut_input"] = int(b["cut_index"])
+                st.session_state["hdr_edit_type"] = str(b["edit_type"])
+                st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
+                st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
+                st.session_state["hdr_format_sel"] = str(b["donor_format"])
+                st.rerun()
+        with hb2:
+            if st.button("🧪 EcoRI RFLP Knock-In", width="stretch", key="btn_hdr_ecori"):
+                b = hdr_benchmarks["ecori_rflp_tag"]
+                st.session_state["hdr_ctx_input"] = str(b["context_dna"])
+                st.session_state["hdr_cut_input"] = int(b["cut_index"])
+                st.session_state["hdr_edit_type"] = str(b["edit_type"])
+                st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
+                st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
+                st.session_state["hdr_format_sel"] = str(b["donor_format"])
+                st.rerun()
+        with hb3:
+            if st.button("✨ HiBiT Reporter Tag", width="stretch", key="btn_hdr_hibit"):
+                b = hdr_benchmarks["hibit_epitope_tag"]
+                st.session_state["hdr_ctx_input"] = str(b["context_dna"])
+                st.session_state["hdr_cut_input"] = int(b["cut_index"])
+                st.session_state["hdr_edit_type"] = str(b["edit_type"])
+                st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
+                st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
+                st.session_state["hdr_format_sel"] = str(b["donor_format"])
+                st.rerun()
+        with hb4:
+            if st.button("🔄 Sync Active Target (±100 bp)", width="stretch", key="btn_hdr_sync"):
+                h_ctx, h_cut, _ = _resolve_active_target_context(raw_guide, raw_pam, curr_nuc, fasta_path, flank_bp=100)
+                st.session_state["hdr_ctx_input"] = h_ctx
+                st.session_state["hdr_cut_input"] = int(h_cut)
+                st.rerun()
+
+        hc1, hc2, hc3 = st.columns([1.4, 1.0, 1.0])
+        with hc1:
+            hdr_fmt = st.selectbox(
+                "Donor Template Architecture",
+                options=list(HDR_DONOR_FORMATS.keys()),
+                format_func=lambda k: str(HDR_DONOR_FORMATS[k]["label"]),
+                key="hdr_format_sel",
+            )
+        with hc2:
+            hdr_edit_type = st.selectbox(
+                "Edit Operation",
+                options=["SUBSTITUTION", "INSERTION", "DELETION"],
+                key="hdr_edit_type",
+            )
+        with hc3:
+            hdr_frame = st.selectbox(
+                "Reading Frame (Silent Shield)",
+                options=[0, 1, 2, None],
+                format_func=lambda f: f"Coding Frame +{f}" if f is not None else "Non-Coding (Any PAM Silent Mut)",
+                key="hdr_frame_sel",
+            )
+
+        hd1, hd2, hd3, hd4 = st.columns([2.2, 0.9, 0.9, 1.0])
+        with hd1:
+            hdr_desired = st.text_input(
+                "Desired Knock-In / Replacement DNA" if hdr_edit_type != "DELETION" else "Delete Span (ignored for DELETION)",
+                key="hdr_desired_seq",
+                disabled=(hdr_edit_type == "DELETION"),
+            )
+        with hd2:
+            hdr_offset = st.number_input("Cut-to-Edit Offset (bp)", min_value=-20, max_value=20, step=1, key="hdr_edit_offset")
+        with hd3:
+            hdr_del_len = st.number_input("Delete Length (bp)", min_value=1, max_value=40, step=1, key="hdr_del_len", disabled=(hdr_edit_type != "DELETION"))
+        with hd4:
+            st.write("")
+            hdr_silent = st.toggle("🛡️ Silent PAM Shield", value=True, key="hdr_silent_toggle")
+
+        hdr_ctx_col, hdr_cut_col = st.columns([3.2, 1.0])
+        with hdr_ctx_col:
+            hdr_ctx = st.text_area("Target Genomic Locus Context (5' -> 3', >= 40 bp)", height=85, key="hdr_ctx_input")
+        with hdr_cut_col:
+            max_h_cut = max(12, len(hdr_ctx.strip()) - 10) if hdr_ctx.strip() else 80
+            if int(st.session_state.get("hdr_cut_input", 20)) > max_h_cut:
+                st.session_state["hdr_cut_input"] = max(10, max_h_cut // 2)
+            hdr_cut = st.number_input("DSB Cut Index (0-based)", min_value=10, max_value=max_h_cut, step=1, key="hdr_cut_input")
+
+        try:
+            hdr_res = design_hdr_donor(
+                target_context_dna=hdr_ctx,
+                cut_index=int(hdr_cut),
+                edit_type=hdr_edit_type,
+                desired_sequence=hdr_desired or "A",
+                edit_offset_from_cut=int(hdr_offset),
+                delete_length=int(hdr_del_len),
+                donor_format=hdr_fmt,
+                pam_motif=raw_pam,
+                pam_orientation=getattr(curr_nuc, "pam_orientation", "3_PRIME"),
+                silent_pam_block=hdr_silent,
+                reading_frame_offset=hdr_frame,
+            )
+
+            hm1, hm2, hm3, hm4 = st.columns(4)
+            with hm1:
+                st.metric("Predicted HDR Rate", f"{hdr_res.predicted_hdr_efficiency_pct}%", delta=hdr_res.hdr_quality_tier)
+            with hm2:
+                st.metric("Total Donor Length", f"{hdr_res.total_donor_length_bp} nt", delta=f"{len(hdr_res.left_arm_seq)} / {len(hdr_res.right_arm_seq)} nt arms")
+            with hm3:
+                st.metric("Cut-to-Edit Distance", f"{hdr_res.edit_distance_from_cut_bp} bp", delta="Optimal <=10 bp" if hdr_res.edit_distance_from_cut_bp <= 10 else "Distant (>10 bp)")
+            with hm4:
+                shield_lbl = "✅ Protected" if hdr_res.re_cut_risk_prevented else "⚠️ Re-Cut Risk"
+                st.metric("Re-Cleavage Shield", shield_lbl, delta="PAM Ablated" if hdr_res.silent_mutation.applied else "Edit/Seed Shield")
+
+            shield_html = ""
+            if hdr_res.silent_mutation.applied:
+                sm = hdr_res.silent_mutation
+                codon_txt = f" ({sm.original_codon}→{sm.mutated_codon}, p.{sm.amino_acid})" if sm.original_codon else ""
+                shield_html = (
+                    f"<div class='hdr-seg hdr-shield'>"
+                    f"<span class='hdr-seg-title'>🛡️ Silent PAM Shield</span>"
+                    f"{html.escape(sm.original_base)} → {html.escape(sm.mutated_base)}{html.escape(codon_txt)}"
+                    f"</div>"
+                )
+            edit_disp = html.escape(hdr_res.payload_seq) if hdr_res.payload_seq else f"[DEL {hdr_del_len} bp]"
+            st.markdown(
+                f"""
+                <div class="hdr-blueprint">
+                    <div class="hdr-seg hdr-arm">
+                        <span class="hdr-seg-title">5' Left Arm ({len(hdr_res.left_arm_seq)} nt · {hdr_res.left_arm_gc_pct}% GC)</span>
+                        {html.escape(hdr_res.left_arm_seq)}
+                    </div>
+                    <div class="hdr-seg hdr-edit">
+                        <span class="hdr-seg-title">✏️ Edit ({hdr_res.edit_type})</span>
+                        {edit_disp}
+                    </div>
+                    {shield_html}
+                    <div class="hdr-seg hdr-arm">
+                        <span class="hdr-seg-title">3' Right Arm ({len(hdr_res.right_arm_seq)} nt · {hdr_res.right_arm_gc_pct}% GC)</span>
+                        {html.escape(hdr_res.right_arm_seq)}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            render_banner(
+                variant="success" if hdr_res.re_cut_risk_prevented else "warn",
+                title=f"Synthesis: {hdr_res.synthesis_modality}",
+                body_html=f"{html.escape(hdr_res.silent_mutation.mechanism)}<br/>{html.escape(hdr_res.clinical_guidance)}",
+            )
+
+            # Cut-to-Edit Distance vs HDR Efficiency Attenuation Curve
+            dist_grid = list(range(0, 26))
+            eff_curve = [round(max(5.0, min(88.0, (hdr_res.predicted_hdr_efficiency_pct + hdr_res.edit_distance_from_cut_bp * 2.1) - d * 2.1)), 1) for d in dist_grid]
+            fig_hdr = go.Figure()
+            fig_hdr.add_vrect(
+                x0=0,
+                x1=10,
+                fillcolor="rgba(5, 150, 105, 0.10)",
+                line_width=1,
+                line_dash="dash",
+                line_color="#059669",
+                annotation_text="Optimal HDR Window (<=10 bp)",
+                annotation_position="top right",
+            )
+            fig_hdr.add_trace(go.Scatter(x=dist_grid, y=eff_curve, mode="lines", name="Distance Decay", line=dict(color="#4F46E5", width=3)))
+            fig_hdr.add_trace(go.Scatter(
+                x=[hdr_res.edit_distance_from_cut_bp],
+                y=[hdr_res.predicted_hdr_efficiency_pct],
+                mode="markers+text",
+                name="Current Design",
+                text=[f"{hdr_res.predicted_hdr_efficiency_pct}% @ {hdr_res.edit_distance_from_cut_bp} bp"],
+                textposition="top center",
+                marker=dict(size=13, color="#059669", symbol="diamond", line=dict(color="#FFFFFF", width=2)),
+            ))
+            fig_hdr.update_layout(
+                title="Cut-to-Edit Distance vs. Predicted HDR Knock-In Efficiency",
+                xaxis_title="Distance from DSB Cut Site (bp)",
+                yaxis_title="Predicted HDR Efficiency (%)",
+                yaxis=dict(range=[0, 100], gridcolor=pt["grid_color"]),
+                xaxis=dict(gridcolor=pt["grid_color"]),
+                template=pt["template"],
+                paper_bgcolor=pt["paper_bgcolor"],
+                plot_bgcolor=pt["plot_bgcolor"],
+                font=dict(color=pt["font_color"]),
+                height=280,
+                margin=dict(l=40, r=20, t=45, b=35),
+            )
+            st.plotly_chart(fig_hdr, width="stretch")
+
+            if hdr_res.diagnostic_enzymes:
+                rflp_df = pd.DataFrame([
+                    {
+                        "Enzyme": d.enzyme,
+                        "Motif": d.recognition_seq,
+                        "RFLP Change": d.change_type,
+                        "WT Cuts": d.wt_count,
+                        "HDR Cuts": d.hdr_count,
+                    }
+                    for d in hdr_res.diagnostic_enzymes
+                ])
+                st.markdown("##### 🧪 Diagnostic RFLP Restriction Screening Sites")
+                st.dataframe(rflp_df, width="stretch", hide_index=True)
+
+            def _send_hdr_to_fastq(ref_seq: str, cut_i: int, donor_seq: str) -> None:
+                st.session_state["repair_ref_amplicon"] = ref_seq
+                st.session_state["repair_ref_cut"] = int(cut_i)
+                st.session_state["repair_hdr_donor"] = donor_seq
+                st.session_state["repair_manual_lock"] = True
+
+            ha1, ha2, ha3 = st.columns(3)
+            with ha1:
+                if st.button(
+                    "🧪 Send Donor to FASTQ Validator",
+                    type="primary",
+                    width="stretch",
+                    key="hdr_to_fastq_btn",
+                    on_click=_send_hdr_to_fastq,
+                    args=(hdr_res.target_context_dna, int(hdr_res.cut_index), hdr_res.full_donor_seq),
+                ):
+                    st.toast("Loaded HDR donor into FASTQ Validator!", icon="🧪")
+            with ha2:
+                fasta_payload = (
+                    f">GeneWeaver_HDR_Sense_{hdr_res.donor_format}_{hdr_res.total_donor_length_bp}nt\n"
+                    f"{hdr_res.full_donor_seq}\n"
+                    f">GeneWeaver_HDR_Antisense_{hdr_res.total_donor_length_bp}nt\n"
+                    f"{hdr_res.antisense_donor_seq}\n"
+                )
+                st.download_button(
+                    "📥 Download Donor FASTA (.fa)",
+                    data=fasta_payload.encode("utf-8"),
+                    file_name="geneweaver_hdr_donor.fa",
+                    mime="text/plain",
+                    width="stretch",
+                    key="dl_hdr_fasta_btn",
+                )
+            with ha3:
+                order_df = pd.DataFrame([{
+                    "Format": hdr_res.donor_format,
+                    "Length_nt": hdr_res.total_donor_length_bp,
+                    "Synthesis": hdr_res.synthesis_modality,
+                    "HDR_Est_Pct": hdr_res.predicted_hdr_efficiency_pct,
+                    "Sense_Donor_5to3": hdr_res.full_donor_seq,
+                    "Antisense_Donor_5to3": hdr_res.antisense_donor_seq,
+                }])
+                st.download_button(
+                    "📄 Oligo Order Sheet (.csv)",
+                    data=order_df.to_csv(index=False).encode("utf-8"),
+                    file_name="geneweaver_hdr_oligo_order.csv",
+                    mime="text/csv",
+                    width="stretch",
+                    key="dl_hdr_csv_btn",
+                )
+        except ValueError as exc:
+            st.warning(f"HDR design parameters need adjustment: {exc}")

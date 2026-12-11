@@ -17,6 +17,7 @@ from geneweaver.api.app import (
     BatchScreenRequest,
     DeliverySimRequest,
     GuideTileRequest,
+    HDRDesignRequest,
     IndelPredictRequest,
     MultiplexAnalyzeRequest,
     OnTargetRequest,
@@ -24,6 +25,7 @@ from geneweaver.api.app import (
     align_target,
     analyze_multiplex_endpoint,
     batch_screen_endpoint,
+    design_hdr_endpoint,
     design_pegrna_endpoint,
     get_on_target_score,
     predict_repair_endpoint,
@@ -74,6 +76,8 @@ def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
             res = analyze_multiplex_endpoint(MultiplexAnalyzeRequest(**payload))
         elif endpoint == "/api/v1/guides/tile":
             res = tile_guides_endpoint(GuideTileRequest(**payload))
+        elif endpoint == "/api/v1/hdr/design":
+            res = design_hdr_endpoint(HDRDesignRequest(**payload))
         else:
             res = simulate_delivery_endpoint(DeliverySimRequest(**payload))
 
@@ -309,6 +313,15 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "nuclease_id": "sp_cas9",
                 "max_candidates": 10,
             },
+            "/api/v1/hdr/design": {
+                "target_context_dna": f"CGTACGATCGTAGCATCGATCGATCGACTAGCTAGCATGCATGCTAGC{guide_20}AGGTTACGATCGTAGCTAGCATCGATCGATCGTAGCTAGCTAGCATGCATGC",
+                "cut_index": 65,
+                "edit_type": "INSERTION",
+                "desired_sequence": "GAATTC",
+                "edit_offset_from_cut": 0,
+                "donor_format": "ASYMMETRIC_SSODN",
+                "silent_pam_block": True,
+            },
             "/api/v1/multiplex/analyze": {
                 "targets": [
                     {"label": "TRAC", "guide_seq": guide_20, "chromosome": "chr14", "cut_pos": 22547540, "pam_motif": "NGG"},
@@ -520,6 +533,8 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                     if st.button(f"↩️ Restore {h['guide'][:8]}… ({h['time']})", key=f"restore_hist_{idx}", width="stretch"):
                         st.session_state.active_guide = h["guide"]
                         st.session_state.active_pam = h["pam"]
+                        if isinstance(h.get("metrics"), dict) and h["metrics"].get("nuclease_id"):
+                            st.session_state.active_nuclease = h["metrics"]["nuclease_id"]
                         st.session_state.selected_disease_name = h["target"]
                         st.session_state.df_hits = h["df_hits"]
                         st.session_state.metrics = h["metrics"]

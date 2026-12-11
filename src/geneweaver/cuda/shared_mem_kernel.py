@@ -5,7 +5,7 @@ memory bus transactions by >85% and maximize Streaming Multiprocessor (SM) occup
 """
 
 import numpy as np
-from typing import List, Tuple
+from typing import List
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
 from geneweaver.biology.hsu_zhang import calculate_hsu_zhang_score, classify_risk_tier
 from geneweaver.baseline.cpu_aligner import OffTargetHit

@@ -11,7 +11,7 @@ Evaluates:
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
 
 
@@ -43,59 +43,94 @@ POSITION_PREFERENCES: Dict[int, Dict[str, float]] = {
 }
 
 
-def evaluate_on_target_efficiency(guide_seq: str, pam: str = "NGG") -> OnTargetScore:
+def evaluate_on_target_efficiency(
+    guide_seq: str,
+    pam: str = "NGG",
+    nuclease_id: str = "sp_cas9",
+) -> OnTargetScore:
     """
-    Computes an on-target cleavage efficiency score (0 - 100) for a 20-nt sgRNA.
+    Computes an on-target cleavage efficiency score (0 - 100) for a 20-24 nt sgRNA/crRNA.
+    Supports SpCas9 (20 nt), SaCas9 (21 nt), CasMINI (20 nt, 5' PAM), and Cas12a/Cpf1 (23 nt, 5' PAM).
     """
     seq = guide_seq.upper().strip()
-    if len(seq) != 20:
+    if not (20 <= len(seq) <= 24) or any(ch not in "ACGT" for ch in seq):
         return OnTargetScore(
             score=0.0,
             tier="INVALID",
             gc_content_pct=0.0,
             melting_temp_c=0.0,
-            penalties=["Guide length is not exactly 20 nucleotides."],
+            penalties=["Guide length must be 20–24 valid A/C/G/T nucleotides."],
             bonuses=[],
             summary="Invalid guide length."
         )
 
-    base_score = 65.0  # Starting baseline for typical SpCas9 guide
+    is_5prime_cas12 = nuclease_id in ("cas12a_cpf1", "cas_mini")
+    base_score = 65.0  # Starting baseline for typical CRISPR guide
     penalties = []
     bonuses = []
 
-    # 1. GC Content Scoring
+    # 1. GC Content Scoring (Cas12a favors slightly lower GC than SpCas9)
     gc = calculate_gc_content(seq)
     tm = estimate_melting_temp(seq)
 
-    if 45.0 <= gc <= 60.0:
-        base_score += 15.0
-        bonuses.append(f"Ideal GC content ({gc}%): Optimal duplex stability.")
-    elif 35.0 <= gc < 45.0 or 60.0 < gc <= 70.0:
-        base_score += 5.0
-        bonuses.append(f"Acceptable GC content ({gc}%).")
-    elif gc < 30.0:
-        penalty = (30.0 - gc) * 1.5
-        base_score -= penalty
-        penalties.append(f"Low GC content ({gc}%): Weak hybridization and lower Cas9 cutting.")
-    elif gc > 75.0:
-        penalty = (gc - 75.0) * 1.5
-        base_score -= penalty
-        penalties.append(f"Excessive GC content ({gc}%): Secondary structures may impede R-loop formation.")
-
-    # 2. Position-specific preferences (Doench 2016 features)
-    pos_bonus = 0.0
-    for pos, prefs in POSITION_PREFERENCES.items():
-        base = seq[pos - 1]
-        weight = prefs.get(base, 0.0)
-        pos_bonus += weight * 18.0
-
-    if pos_bonus > 0:
-        base_score += min(18.0, pos_bonus)
-        bonuses.append("Favorable terminal nucleotides (favors G at position 20).")
+    if is_5prime_cas12:
+        if 35.0 <= gc <= 55.0:
+            base_score += 15.0
+            bonuses.append(f"Ideal Cas12-family GC content ({gc}%): Optimal crRNA R-loop opening.")
+        elif 25.0 <= gc < 35.0 or 55.0 < gc <= 65.0:
+            base_score += 5.0
+            bonuses.append(f"Acceptable Cas12 GC content ({gc}%).")
+        elif gc < 25.0:
+            penalty = (25.0 - gc) * 1.4
+            base_score -= penalty
+            penalties.append(f"Very low GC content ({gc}%): Weak crRNA target hybridization.")
+        elif gc > 68.0:
+            penalty = (gc - 68.0) * 1.5
+            base_score -= penalty
+            penalties.append(f"Elevated GC content ({gc}%): High duplex stability slows Cas12 strand invasion.")
     else:
-        base_score += max(-18.0, pos_bonus)
-        if seq[19] == 'T':
-            penalties.append("Thymine at position 20: Strongly disfavored by SpCas9 PAM interaction.")
+        if 45.0 <= gc <= 60.0:
+            base_score += 15.0
+            bonuses.append(f"Ideal GC content ({gc}%): Optimal duplex stability.")
+        elif 35.0 <= gc < 45.0 or 60.0 < gc <= 70.0:
+            base_score += 5.0
+            bonuses.append(f"Acceptable GC content ({gc}%).")
+        elif gc < 30.0:
+            penalty = (30.0 - gc) * 1.5
+            base_score -= penalty
+            penalties.append(f"Low GC content ({gc}%): Weak hybridization and lower Cas9 cutting.")
+        elif gc > 75.0:
+            penalty = (gc - 75.0) * 1.5
+            base_score -= penalty
+            penalties.append(f"Excessive GC content ({gc}%): Secondary structures may impede R-loop formation.")
+
+    # 2. Position-specific preferences (aligned to PAM-proximal seed)
+    if is_5prime_cas12:
+        # 5'-PAM nucleases anchor their seed at positions 1-6 (PAM-proximal 5' end)
+        cas12_seed_weights = {1: {"G": 0.25, "C": 0.15, "T": -0.25}, 2: {"C": 0.15, "G": 0.15, "T": -0.15}, 5: {"G": 0.15, "A": 0.10}}
+        pos_bonus = sum(prefs.get(seq[pos - 1], 0.0) * 18.0 for pos, prefs in cas12_seed_weights.items())
+        if pos_bonus > 0:
+            base_score += min(16.0, pos_bonus)
+            bonuses.append("Favorable 5' PAM-proximal seed nucleotides for Cas12 crRNA loading.")
+        else:
+            base_score += max(-14.0, pos_bonus)
+            if seq[0] == "T":
+                penalties.append("Thymine at position 1 immediately 3' of TTTV PAM reduces Cas12 cleavage efficiency.")
+    else:
+        eval_20 = seq[-20:]
+        pos_bonus = 0.0
+        for pos, prefs in POSITION_PREFERENCES.items():
+            base = eval_20[pos - 1]
+            weight = prefs.get(base, 0.0)
+            pos_bonus += weight * 18.0
+
+        if pos_bonus > 0:
+            base_score += min(18.0, pos_bonus)
+            bonuses.append("Favorable terminal nucleotides (favors G at position 20).")
+        else:
+            base_score += max(-18.0, pos_bonus)
+            if eval_20[19] == 'T':
+                penalties.append("Thymine at position 20: Strongly disfavored by SpCas9 PAM interaction.")
 
     # 3. Poly-T termination penalty (U6 / H1 Pol-III promoter abort)
     if "TTTT" in seq:

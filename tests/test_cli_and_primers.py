@@ -10,7 +10,7 @@ import pandas as pd
 
 from geneweaver.biology.gene_search import GENE_DATABASE, extract_and_design_sgrnas_for_gene
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
-from geneweaver.cli import cmd_doctor, cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene, cmd_tile_gene
+from geneweaver.cli import cmd_design_hdr, cmd_doctor, cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene, cmd_tile_gene
 from geneweaver.tui.app import GeneWeaverApp
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
 
@@ -227,5 +227,27 @@ def test_expanded_clinical_gene_database_and_new_cli_commands(tmp_path: Path, ca
     cmd_doctor(argparse.Namespace())
     doc_out = capsys.readouterr().out
     assert "Diagnostics" in doc_out
+
+    # Test CLI design-hdr with JSON and FASTA exports
+    hdr_json = tmp_path / "hdr_donor.json"
+    hdr_args = argparse.Namespace(
+        preset="ecori_rflp_tag",
+        context="",
+        cut_index=None,
+        edit_type="",
+        desired="",
+        offset=None,
+        format="",
+        frame=None,
+        no_silent_shield=False,
+        output=str(hdr_json),
+    )
+    cmd_design_hdr(hdr_args)
+    hdr_out = capsys.readouterr().out
+    assert "HDR Knock-In Donor Architect" in hdr_out
+    assert "EcoRI" in hdr_out
+    assert hdr_json.exists()
+    hdr_data = json.loads(hdr_json.read_text(encoding="utf-8"))
+    assert "GAATTC" in hdr_data["full_donor_seq"]
 
 

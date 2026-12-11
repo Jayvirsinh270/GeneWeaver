@@ -81,7 +81,6 @@ def launch_global_alignment_kernel(
     if CUDA_AVAILABLE:
         from numba import cuda
         from geneweaver.cuda.vectorized import _COMPLEMENT_BYTE
-        from geneweaver.parser.bit_encoder import get_reverse_complement
 
         blocks_per_grid = (seq_len + threads_per_block - 1) // threads_per_block
         d_genome = cuda.to_device(genome_bytes)

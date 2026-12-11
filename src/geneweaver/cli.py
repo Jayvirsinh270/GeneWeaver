@@ -446,6 +446,98 @@ def cmd_tile_gene(args):
         console.print(f"[bold green]Exported {len(rep.candidates)} tiled guide(s) to {args.output}[/bold green]")
 
 
+def cmd_design_hdr(args):
+    """Designs an HDR ssODN/dsDNA knock-in donor with silent PAM shield and RFLP screening."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.hdr_designer import design_hdr_donor, get_clinical_hdr_benchmarks
+
+    console = Console()
+    benchmarks = get_clinical_hdr_benchmarks()
+    if args.context:
+        ctx = args.context
+        cut_idx = args.cut_index if args.cut_index is not None else len(ctx) // 2
+        edit_type = args.edit_type
+        desired = args.desired
+        offset = args.offset
+        fmt = args.format
+        frame = args.frame
+    else:
+        b = benchmarks.get(args.preset, benchmarks["hbb_sickle_correction"])
+        ctx = str(b["context_dna"])
+        cut_idx = int(b["cut_index"])
+        edit_type = args.edit_type or str(b["edit_type"])
+        desired = args.desired or str(b["desired_seq"])
+        offset = args.offset if args.offset is not None else int(b["edit_offset"])
+        fmt = args.format or str(b["donor_format"])
+        frame = args.frame if args.frame is not None else b["reading_frame_offset"]
+
+    res = design_hdr_donor(
+        target_context_dna=ctx,
+        cut_index=cut_idx,
+        edit_type=edit_type,
+        desired_sequence=desired,
+        edit_offset_from_cut=offset,
+        donor_format=fmt,
+        silent_pam_block=not args.no_silent_shield,
+        reading_frame_offset=frame,
+    )
+
+    console.print(
+        Panel.fit(
+            f"[bold cyan]HDR Knock-In Donor Architect[/bold cyan]\n"
+            f"Format: [bold]{res.donor_format}[/bold] ({res.total_donor_length_bp} nt) | "
+            f"Predicted HDR: [bold green]{res.predicted_hdr_efficiency_pct}%[/bold green] ({res.hdr_quality_tier})\n"
+            f"PAM Shield: [bold]{'ACTIVE' if res.re_cut_risk_prevented else 'UNSHIELDED'}[/bold] — {res.silent_mutation.mechanism}",
+            border_style="cyan",
+        )
+    )
+
+    table = Table(title="Donor Template Blueprint", border_style="green")
+    table.add_column("Segment", style="cyan")
+    table.add_column("Length", justify="right")
+    table.add_column("GC%", justify="right")
+    table.add_column("5' -> 3' Sequence", style="bold")
+    table.add_row("Left Homology Arm", f"{len(res.left_arm_seq)} nt", f"{res.left_arm_gc_pct}%", res.left_arm_seq)
+    table.add_row(f"Edit ({res.edit_type})", f"{len(res.payload_seq)} nt", "-", res.payload_seq or f"[DEL]")
+    table.add_row("Right Homology Arm", f"{len(res.right_arm_seq)} nt", f"{res.right_arm_gc_pct}%", res.right_arm_seq)
+    console.print(table)
+
+    if res.diagnostic_enzymes:
+        rflp_str = ", ".join(f"{d.enzyme} ({d.change_type}: {d.wt_count}->{d.hdr_count})" for d in res.diagnostic_enzymes)
+        console.print(f"[bold magenta]Diagnostic RFLP Sites:[/bold magenta] {rflp_str}")
+
+    if args.output:
+        parent = os.path.dirname(args.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        out_l = args.output.lower()
+        if out_l.endswith(".json"):
+            with open(args.output, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "donor_format": res.donor_format,
+                        "total_donor_length_bp": res.total_donor_length_bp,
+                        "predicted_hdr_efficiency_pct": res.predicted_hdr_efficiency_pct,
+                        "full_donor_seq": res.full_donor_seq,
+                        "antisense_donor_seq": res.antisense_donor_seq,
+                        "silent_mutation": res.silent_mutation.__dict__,
+                    },
+                    fh,
+                    indent=2,
+                )
+        elif out_l.endswith((".fa", ".fasta")):
+            with open(args.output, "w", encoding="utf-8") as fh:
+                fh.write(f">GeneWeaver_HDR_Sense\n{res.full_donor_seq}\n>GeneWeaver_HDR_Antisense\n{res.antisense_donor_seq}\n")
+        else:
+            with open(args.output, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(["Format", "Length_nt", "HDR_Est_Pct", "Sense_Donor", "Antisense_Donor"])
+                writer.writerow([res.donor_format, res.total_donor_length_bp, res.predicted_hdr_efficiency_pct, res.full_donor_seq, res.antisense_donor_seq])
+        console.print(f"[bold green]Exported HDR donor template to {args.output}[/bold green]")
+
+
 def cmd_doctor(_args):
     """Prints GeneWeaver environment, backend, dependency, and hardware diagnostics."""
     import platform
@@ -559,6 +651,19 @@ def main():
     p_tile.add_argument("--clean-only", action="store_true", help="Exclude guides with BsmBI/BsaI/TTTT sites")
     p_tile.add_argument("--output", type=str, default="", help="Optional export file path (.csv or .json)")
 
+    # Subcommand: design-hdr
+    p_hdr = subparsers.add_parser("design-hdr", help="Design HDR ssODN/dsDNA donor templates with silent PAM shields")
+    p_hdr.add_argument("--preset", type=str, default="hbb_sickle_correction", help="Benchmark preset (hbb_sickle_correction, ecori_rflp_tag, hibit_epitope_tag)")
+    p_hdr.add_argument("--context", type=str, default="", help="Custom target DNA context (>= 40 nt)")
+    p_hdr.add_argument("--cut-index", type=int, default=None, help="0-based DSB cut index in --context")
+    p_hdr.add_argument("--edit-type", type=str, default="", help="SUBSTITUTION, INSERTION, or DELETION")
+    p_hdr.add_argument("--desired", type=str, default="", help="Replacement or inserted sequence")
+    p_hdr.add_argument("--offset", type=int, default=None, help="Cut-to-edit offset in bp")
+    p_hdr.add_argument("--format", type=str, default="", help="ASYMMETRIC_SSODN, SYMMETRIC_SSODN, or DSDNA_CASSETTE")
+    p_hdr.add_argument("--frame", type=int, default=None, help="Coding reading frame offset (0, 1, 2)")
+    p_hdr.add_argument("--no-silent-shield", action="store_true", help="Disable silent PAM-blocking mutation")
+    p_hdr.add_argument("--output", type=str, default="", help="Optional export file (.json, .fa, or .csv)")
+
     # Subcommand: doctor
     subparsers.add_parser("doctor", help="Inspect runtime dependencies, CUDA backend & hardware telemetry")
 
@@ -577,6 +682,8 @@ def main():
         cmd_multiplex(args)
     elif args.command == "tile-gene":
         cmd_tile_gene(args)
+    elif args.command == "design-hdr":
+        cmd_design_hdr(args)
     elif args.command == "doctor":
         cmd_doctor(args)
     else:

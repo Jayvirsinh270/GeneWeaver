@@ -13,13 +13,14 @@ from streamlit.testing.v1 import AppTest
 
 from geneweaver.api.app import AlignRequest, align_target
 from geneweaver.baseline.cpu_aligner import CpuAligner
-from geneweaver.biology.cfd import calculate_cfd_score
-from geneweaver.biology.gene_search import TargetGeneEntry, extract_and_design_sgrnas_for_gene
-from geneweaver.biology.nucleases import apply_nuclease_fidelity, get_supported_nucleases
+from geneweaver.biology.cfd import calculate_cfd_score, extract_guide_and_pam_for_cfd
+from geneweaver.biology.gene_search import GENE_DATABASE, TargetGeneEntry, extract_and_design_sgrnas_for_gene
+from geneweaver.biology.nucleases import apply_nuclease_fidelity, get_supported_nucleases, normalize_guide_for_nuclease
+from geneweaver.biology.on_target import evaluate_on_target_efficiency
+from geneweaver.biology.optimizer import repair_and_optimize_guide
 from geneweaver.cuda.router import EngineRouter, run_engine_speedup_race
 from geneweaver.parser.bit_encoder import get_reverse_complement
 from geneweaver.parser.mock_genome import generate_mock_chromosome, write_fasta
-from geneweaver.web.scanner import extract_guide_and_pam_for_cfd
 
 
 def test_bidirectional_strand_alignment_and_parity():
@@ -232,3 +233,22 @@ def test_web_ui_speedup_race_and_bulge_toggle():
     race_res = at.session_state["speedup_race_res"]
     assert race_res.parity_verified is True
     assert race_res.speedup_factor > 1.0
+
+
+def test_nuclease_aware_on_target_and_real_exon_optimizer():
+    # 21-nt SaCas9 & 23-nt Cas12a should be scored validly rather than rejected as INVALID
+    sa_score = evaluate_on_target_efficiency("GAGTCCGAGCAGAAGAAGAAG", "NNGRRT", nuclease_id="sa_cas9")
+    assert sa_score.tier != "INVALID" and sa_score.score > 20.0
+
+    cas12_score = evaluate_on_target_efficiency("GAGTCCGAGCAGAAGAAGAATTT", "TTTV", nuclease_id="cas12a_cpf1")
+    assert cas12_score.tier != "INVALID" and cas12_score.score > 20.0
+
+    assert len(normalize_guide_for_nuclease("GAGTCCGAGCAGAAGAAGAA", "sa_cas9")) == 21
+    assert len(normalize_guide_for_nuclease("GAGTCCGAGCAGAAGAAGAA", "cas12a_cpf1")) == 23
+
+    # Real locus_flank optimization selects a genuine PAM-anchored exon protospacer
+    hbb_exon = GENE_DATABASE["HBB"].target_exon_sequence
+    dossier = repair_and_optimize_guide("GAGTCCGAGCAGAAGAAGAA", pam="NGG", locus_flank=hbb_exon)
+    real_shifts = [c for c in dossier.repaired_candidates if "Real Locus" in c.optimization_strategy]
+    assert len(real_shifts) == 1
+    assert real_shifts[0].guide_sequence != "GAGTCCGAGCAGAAGAAGAA"

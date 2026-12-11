@@ -5,7 +5,7 @@ Handles boundary seam overlap calculation (22bp) and coordinate re-indexing.
 
 import math
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List
 
 @dataclass
 class PartitionPlan:

@@ -275,6 +275,48 @@ def render_safety_scan_workspace(
                         )
                         st.plotly_chart(fig_conc, width="stretch")
 
+                    # Spacer Positional Mismatch Frequency Profile
+                    guide_ref = str(m.get("guide_used", raw_guide)).upper()
+                    g_len = len(guide_ref)
+                    is_5p = m.get("nuclease_pam_orient", "3_PRIME") == "5_PRIME"
+                    pam_len_m = len(str(m.get("pam_used", "NGG")))
+                    pos_counts = [0] * g_len
+                    off_rows = df[df["Mismatches"] > 0] if "Mismatches" in df.columns else df.iloc[0:0]
+                    for _, r_mm in off_rows.iterrows():
+                        if r_mm.get("Bulge_Type", "NONE") != "NONE":
+                            continue
+                        loc_seq = str(r_mm.get("Sequence", "")).upper()
+                        spacer = loc_seq[pam_len_m:pam_len_m + g_len] if is_5p else loc_seq[:g_len]
+                        for i_pos in range(min(g_len, len(spacer))):
+                            if spacer[i_pos] != guide_ref[i_pos]:
+                                pos_counts[i_pos] += 1
+
+                    if sum(pos_counts) > 0:
+                        seed_s, seed_e = m.get("nuclease_seed_range", (11, 20))
+                        pos_labels = [f"{i + 1}:{guide_ref[i]}" for i in range(g_len)]
+                        bar_cols = [
+                            "#E11D48" if seed_s <= (i + 1) <= seed_e else "#4F46E5"
+                            for i in range(g_len)
+                        ]
+                        fig_mm_pos = px.bar(
+                            x=pos_labels,
+                            y=pos_counts,
+                            labels={"x": "Protospacer Position (5' → 3')", "y": "Off-Target Mismatch Count"},
+                            title=f"Mismatch Distribution Across Spacer (Seed Core: nt {seed_s}–{seed_e} Highlighted in Rose)",
+                            template=pt["template"],
+                            height=270,
+                        )
+                        fig_mm_pos.update_traces(marker_color=bar_cols)
+                        fig_mm_pos.update_layout(
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                            xaxis=dict(gridcolor=pt["grid_color"]),
+                            yaxis=dict(gridcolor=pt["grid_color"]),
+                            margin=dict(l=40, r=20, t=45, b=35),
+                        )
+                        st.plotly_chart(fig_mm_pos, width="stretch")
+
                     st.subheader("🎯 Guide On-Target Efficacy (Doench et al. Rule Set 2 Model)")
                     ot1, ot2, ot3 = st.columns([1, 1, 2])
                     with ot1:

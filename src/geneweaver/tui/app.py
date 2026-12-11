@@ -129,6 +129,7 @@ class GeneWeaverApp(App):
         ("space", "toggle_pause", "Pause/Resume"),
         ("f", "cycle_filter", "Filter Risk"),
         ("n", "cycle_nuclease", "Switch Nuclease"),
+        ("p", "cycle_preset", "Cycle Preset"),
         ("r", "run_scan", "Scan FASTA"),
         ("e", "export_csv", "Export CSV"),
     ]
@@ -173,9 +174,16 @@ class GeneWeaverApp(App):
     is_paused = reactive(False)
     risk_filter = reactive("ALL")
     nuclease_id = reactive("sp_cas9")
+    active_preset_name = reactive("Benchmark")
 
     _FILTER_MODES = ("ALL", "HIGH_RISK", "MODERATE+")
     _NUCLEASE_CYCLE = ("sp_cas9", "hifi_cas9", "sa_cas9", "cas12a_cpf1")
+    _PRESET_CYCLE = (
+        ("Benchmark", "GAGTCCGAGCAGAAGAAGAA", "NGG"),
+        ("Casgevy (BCL11A)", "CTAACAGTTGCTTTTATCAC", "AGG"),
+        ("NTLA-2001 (TTR)", "TCTTGTTTTCGCTGCAGAAA", "TGG"),
+        ("BRAF V600E", "GGTGATTTTGGTCTAGCTAC", "AGG"),
+    )
 
     def __init__(
         self,
@@ -263,6 +271,7 @@ class GeneWeaverApp(App):
             label = self.query_one("#progress_label", Label)
             label.update(
                 f"[bold white]Alignment Candidates[/bold white] · "
+                f"Preset: [green]{self.active_preset_name}[/green] · "
                 f"Nuclease: [magenta]{self.nuclease_id}[/magenta] · "
                 f"Showing [cyan]{len(self.visible_candidates)}[/cyan]/{len(self.candidates)} "
                 f"(Filter: [yellow]{self.risk_filter}[/yellow])"
@@ -317,16 +326,31 @@ class GeneWeaverApp(App):
 
     def action_cycle_nuclease(self) -> None:
         """Cycles the active CRISPR endonuclease system and adjusts guide/PAM defaults."""
-        from geneweaver.biology.nucleases import get_supported_nucleases
+        from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
 
         idx = self._NUCLEASE_CYCLE.index(self.nuclease_id) if self.nuclease_id in self._NUCLEASE_CYCLE else 0
         self.nuclease_id = self._NUCLEASE_CYCLE[(idx + 1) % len(self._NUCLEASE_CYCLE)]
         nuc = get_supported_nucleases()[self.nuclease_id]
         self.pam_motif = nuc.canonical_pam
-        if len(self.target_guide) < nuc.guide_length_nt:
-            self.target_guide = self.target_guide.ljust(nuc.guide_length_nt, "A")
-        else:
-            self.target_guide = self.target_guide[:nuc.guide_length_nt]
+        self.target_guide = normalize_guide_for_nuclease(self.target_guide, self.nuclease_id)
+        try:
+            inspector = self.query_one(AlignmentVisualizer)
+            inspector.target_guide = self.target_guide
+            inspector.pam_motif = self.pam_motif
+        except Exception:
+            pass
+        self._apply_filter_and_refresh_table()
+
+    def action_cycle_preset(self) -> None:
+        """Cycles through clinical CRISPR target presets and updates the active guide/PAM."""
+        from geneweaver.biology.nucleases import normalize_guide_for_nuclease
+
+        names = [p[0] for p in self._PRESET_CYCLE]
+        idx = names.index(self.active_preset_name) if self.active_preset_name in names else -1
+        name, guide_20, pam = self._PRESET_CYCLE[(idx + 1) % len(self._PRESET_CYCLE)]
+        self.active_preset_name = name
+        self.target_guide = normalize_guide_for_nuclease(guide_20, self.nuclease_id)
+        self.pam_motif = pam
         try:
             inspector = self.query_one(AlignmentVisualizer)
             inspector.target_guide = self.target_guide

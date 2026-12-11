@@ -8,7 +8,7 @@ annotations, and 1-nt bulge sensitivity into a ranked clinical lead leaderboard.
 from dataclasses import dataclass, field
 import math
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from geneweaver.biology.annotator import GenomicAnnotationIndex, annotate_genomic_locus
 from geneweaver.biology.cfd import score_hit_cfd

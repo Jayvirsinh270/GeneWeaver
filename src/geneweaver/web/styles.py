@@ -859,6 +859,59 @@ def inject_theme_css(is_light: bool) -> None:
             color: var(--text-secondary);
         }}
 
+        /* HDR Donor Blueprint Strip */
+        .hdr-blueprint {{
+            display: flex;
+            flex-wrap: wrap;
+            align-items: stretch;
+            gap: 8px;
+            padding: 14px 16px;
+            border-radius: 14px;
+            background: var(--surface-card);
+            border: 1px solid var(--surface-border);
+            box-shadow: var(--shadow-card);
+            margin-bottom: 12px;
+        }}
+        .hdr-seg {{
+            padding: 8px 12px;
+            border-radius: 10px;
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            line-height: 1.4;
+            word-break: break-all;
+        }}
+        .hdr-seg-title {{
+            font-family: var(--font-sans);
+            font-size: 0.72rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 4px;
+            display: block;
+        }}
+        .hdr-arm {{
+            flex: 1 1 210px;
+            background: var(--primary-indigo-soft);
+            border: 1px solid var(--tile-seed-border);
+            color: var(--primary-indigo-fg);
+        }}
+        .hdr-edit {{
+            flex: 0 1 auto;
+            min-width: 110px;
+            background: var(--alert-success-bg);
+            border: 1.5px solid var(--alert-success-border);
+            color: var(--alert-success-title);
+            font-weight: 700;
+        }}
+        .hdr-shield {{
+            flex: 0 1 auto;
+            min-width: 130px;
+            background: var(--alert-warn-bg);
+            border: 1.5px solid var(--alert-warn-border);
+            color: var(--alert-warn-title);
+            font-weight: 700;
+        }}
+
         /* Sidebar Refinements */
         section[data-testid="stSidebar"] {{
             background: var(--sidebar-bg) !important;

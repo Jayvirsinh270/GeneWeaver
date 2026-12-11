@@ -6,7 +6,7 @@ Supports both BioPython SeqIO and ultra-fast native zero-copy streaming.
 
 import os
 from dataclasses import dataclass
-from typing import Generator, Optional, Tuple, List
+from typing import Generator
 
 # Standard DNA base set
 CANONICAL_BASES = set("ACGT")

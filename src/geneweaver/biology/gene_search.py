@@ -7,14 +7,14 @@ and ranks clinical-grade lead guide RNAs.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional
+from typing import List, Dict
 from geneweaver.baseline.cpu_aligner import matches_pam
 from geneweaver.biology.ensembl_client import (
     DEFAULT_CACHE_DIR,
     EnsemblExonFeature,
     fetch_ensembl_gene,
 )
-from geneweaver.biology.on_target import evaluate_on_target_efficiency, OnTargetScore
+from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
 from geneweaver.parser.bit_encoder import get_reverse_complement
 
@@ -310,6 +310,7 @@ def extract_and_design_sgrnas_for_gene(
     max_candidates: int = 5,
     pam_orientation: str = "3_PRIME",
     guide_length: int = 20,
+    nuclease_id: str = "sp_cas9",
 ) -> List[DesignedGuideCandidate]:
     """
     Scans BOTH (+) and (-) strands of the target gene's coding exon sequence for PAM motifs,
@@ -339,7 +340,7 @@ def extract_and_design_sgrnas_for_gene(
                 continue
 
             if len(guide_seq) == guide_length and "N" not in guide_seq:
-                eval_res = evaluate_on_target_efficiency(guide_seq, pam)
+                eval_res = evaluate_on_target_efficiency(guide_seq, pam, nuclease_id=nuclease_id)
                 gc = calculate_gc_content(guide_seq)
                 tm = estimate_melting_temp(guide_seq)
 
