@@ -2,10 +2,16 @@
 Workspace 2: DNA Mismatch Spell-Checker, PCR Primers & 3D Macromolecular Cas9 Viewer.
 """
 
+import html
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from geneweaver.biology.cloning_designer import (
+    calculate_rnp_formulation,
+    design_cloning_oligos,
+    get_supported_cloning_vectors,
+)
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
 from geneweaver.web.structure_viewer import generate_3dmol_html
 from geneweaver.web.styles import render_simple_guide
@@ -271,6 +277,97 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
             st.markdown("**Thermal Cycling Conditions (Standard Q5 / Phusion Polymerase):**")
             pcr_df = pd.DataFrame(list(primer_set.pcr_protocol.items()), columns=["Step", "Condition"])
             st.table(pcr_df)
+
+        with st.expander(
+            "🧬 **Lab Order Ready: Cloning DNA Oligos & RNP Mix Recipe**"
+            if is_simple
+            else "🧬 **Wet-Lab sgRNA Cloning Oligo Duplex & RNP Formulation Calculator**",
+            expanded=False,
+        ):
+            st.caption(
+                "Ready-to-order DNA strands to insert your guide into standard lab plasmids, plus the exact liquid recipe for mixing Cas9 protein and guide RNA:"
+                if is_simple
+                else "Generates Golden-Gate annealing oligos (with U6 5'-G rule & restriction site QC), T7 IVT primers, and molar-balanced RNP complexing recipes."
+            )
+            cl_vectors = get_supported_cloning_vectors()
+            active_nuc_id = st.session_state.metrics.get("nuclease_id", "sp_cas9")
+            dflt_vec = "cas12a_py010_bsmbi" if active_nuc_id in ("cas12a_cpf1", "cas_mini") else "lenticrisprv2_bsmbi"
+            vec_keys = list(cl_vectors.keys())
+
+            oc1, oc2, oc3 = st.columns([1.6, 0.8, 0.8])
+            with oc1:
+                sel_vec = st.selectbox(
+                    "Cloning Vector / IVT System",
+                    options=vec_keys,
+                    index=vec_keys.index(dflt_vec),
+                    format_func=lambda k: str(cl_vectors[k]["name"]),
+                    key="insp_cloning_vec_select",
+                )
+            with oc2:
+                enforce_g = st.toggle("U6 5'-G Rule", value=True, key="insp_u6_g_toggle")
+            with oc3:
+                rnp_rxns = st.number_input("RNP Reactions", min_value=1, max_value=96, value=4, step=1, key="insp_rnp_rxns")
+
+            try:
+                oligo_res = design_cloning_oligos(
+                    guide_seq=target_g,
+                    vector_id=sel_vec,
+                    nuclease_id=active_nuc_id,
+                    enforce_u6_g=enforce_g,
+                )
+                rnp_res = calculate_rnp_formulation(
+                    nuclease_id=active_nuc_id,
+                    reaction_count=int(rnp_rxns),
+                )
+
+                qc_badge = "✅ Cloning Clean" if oligo_res.cloning_compatible else "⚠️ Restriction/Pol-III Hazard"
+                st.markdown(
+                    f"""
+                    <div class="oligo-duplex-card">
+                        <div><strong>5' Sense ({oligo_res.sense_length_nt} nt):</strong> <code>{html.escape(oligo_res.sense_oligo_5to3)}</code></div>
+                        <div><strong>5' Antisense ({oligo_res.antisense_length_nt} nt):</strong> <code>{html.escape(oligo_res.antisense_oligo_5to3)}</code></div>
+                    </div>
+                    <div class="qc-pill-row">
+                        <span class="qc-pill">✂️ Enzyme: <strong>{html.escape(oligo_res.restriction_enzyme)}</strong></span>
+                        <span class="qc-pill">🧬 U6 5'-G Added: <strong>{'Yes' if oligo_res.u6_5prime_g_prepended else 'No'}</strong></span>
+                        <span class="qc-pill">🧪 QC Status: <strong>{qc_badge}</strong></span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                for w_ol in oligo_res.warnings:
+                    st.warning(f"⚠️ {w_ol}")
+
+                rm1, rm2, rm3, rm4 = st.columns(4)
+                with rm1:
+                    st.metric("Cas Protein (20 uM)", f"{rnp_res.cas_protein_ul} uL", delta=f"{rnp_res.cas_mass_ug} ug")
+                with rm2:
+                    st.metric("sgRNA (100 uM)", f"{rnp_res.sgrna_ul} uL", delta=f"{rnp_res.sgrna_mass_ug} ug")
+                with rm3:
+                    st.metric("10x Cas Buffer", f"{rnp_res.buffer_10x_ul} uL", delta=f"{rnp_res.reaction_count} rxns")
+                with rm4:
+                    st.metric("Nuclease-Free H2O", f"{rnp_res.water_ul} uL", delta=f"Total {rnp_res.total_mix_ul} uL")
+
+                st.download_button(
+                    "📥 Download Oligo & RNP Sheet (.csv)",
+                    data=pd.DataFrame([{
+                        "Guide_Seq": oligo_res.guide_seq,
+                        "Vector": oligo_res.vector_name,
+                        "Sense_Oligo_5to3": oligo_res.sense_oligo_5to3,
+                        "Antisense_Oligo_5to3": oligo_res.antisense_oligo_5to3,
+                        "Cloning_Clean": oligo_res.cloning_compatible,
+                        "RNP_Reactions": rnp_res.reaction_count,
+                        "Cas_uL": rnp_res.cas_protein_ul,
+                        "sgRNA_uL": rnp_res.sgrna_ul,
+                        "Buffer_10x_uL": rnp_res.buffer_10x_ul,
+                        "Water_uL": rnp_res.water_ul,
+                    }]).to_csv(index=False).encode("utf-8"),
+                    file_name=f"geneweaver_cloning_oligos_{oligo_res.guide_seq[:10]}.csv",
+                    mime="text/csv",
+                    key="dl_insp_cloning_csv",
+                )
+            except ValueError as exc:
+                st.info(f"Cloning oligo preview unavailable for current spacer: {exc}")
 
         with st.expander(
             "🧬 **Interactive 3D Picture of the CRISPR Scissors Cutting DNA**"

@@ -15,6 +15,8 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 
 from geneweaver import __version__
+from geneweaver.biology.cloning_designer import design_cloning_oligos
+from geneweaver.biology.primer import design_validation_primers
 
 
 def _esc(value: Any) -> str:
@@ -258,8 +260,57 @@ def generate_clinical_pdf_dossier(metrics: Dict[str, Any], df_hits: pd.DataFrame
 
     story.append(Spacer(1, 14))
 
-    # 5. Regulatory Sign-Off Block
-    story.append(Paragraph("3. Quality Assurance &amp; Analytical Sign-Off", h2_style))
+    # 5. Wet-Lab Cloning & PCR Validation Readiness
+    raw_guide = str(metrics.get("guide_used", "")).upper()
+    if raw_guide:
+        story.append(Paragraph("3. Wet-Lab Cloning Oligo &amp; PCR Validation Summary", h2_style))
+        wet_rows = []
+        try:
+            nuc_id = str(metrics.get("nuclease_id", "sp_cas9"))
+            vec_id = "cas12a_py010_bsmbi" if nuc_id in ("cas12a_cpf1", "cas_mini") else "lenticrisprv2_bsmbi"
+            oligo = design_cloning_oligos(raw_guide, vector_id=vec_id, nuclease_id=nuc_id)
+            wet_rows.append([
+                Paragraph("<b>Cloning Sense Oligo (5'-3'):</b>", body_style),
+                Paragraph(_esc(oligo.sense_oligo_5to3), code_style),
+                Paragraph(f"<b>Vector ({_esc(oligo.restriction_enzyme)}):</b>", body_style),
+                Paragraph(_esc(oligo.vector_name), body_style),
+            ])
+            wet_rows.append([
+                Paragraph("<b>Cloning Antisense (5'-3'):</b>", body_style),
+                Paragraph(_esc(oligo.antisense_oligo_5to3), code_style),
+                Paragraph("<b>Cloning QC:</b>", body_style),
+                Paragraph("CLEAN" if oligo.cloning_compatible else "CHECK WARNINGS", body_style),
+            ])
+        except ValueError:
+            pass
+
+        if df_hits is not None and len(df_hits) > 0:
+            top_row = df_hits.sort_values(by="Hsu_Score", ascending=False).iloc[0]
+            p_set = design_validation_primers(
+                str(top_row["Chromosome"]),
+                int(top_row["Position"]),
+                str(top_row["Sequence"]),
+            )
+            wet_rows.append([
+                Paragraph("<b>Lead PCR Forward (5'-3'):</b>", body_style),
+                Paragraph(_esc(p_set.forward_primer), code_style),
+                Paragraph("<b>Lead PCR Reverse (5'-3'):</b>", body_style),
+                Paragraph(_esc(p_set.reverse_primer), code_style),
+            ])
+
+        if wet_rows:
+            wet_table = Table(wet_rows, colWidths=[125, 165, 115, 135])
+            wet_table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("PADDING", (0, 0), (-1, -1), 4),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]))
+            story.append(wet_table)
+            story.append(Spacer(1, 12))
+
+    # 6. Regulatory Sign-Off Block
+    story.append(Paragraph("4. Quality Assurance &amp; Analytical Sign-Off", h2_style))
     sign_data = [[
         Paragraph("<b>Principal Investigator / Analyst:</b><br/>GeneWeaver Computational Engine", body_style),
         Paragraph(f"<b>Verification Backend:</b><br/>{backend_name}", body_style),

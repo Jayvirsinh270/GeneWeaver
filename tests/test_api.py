@@ -391,6 +391,64 @@ def test_api_hdr_design_and_delivery_defaults():
     assert any(d["enzyme"] == "EcoRI" and d["change_type"] == "GAINED" for d in h_res["diagnostic_enzymes"])
 
 
+def test_api_cloning_base_recommend_and_nuclease_on_target():
+    from geneweaver.api.app import (
+        BaseEditRecommendRequest,
+        CloningOligoRequest,
+        OnTargetRequest,
+        PrimeEditRequest,
+        design_cloning_oligos_endpoint,
+        design_pegrna_endpoint,
+        get_on_target_score,
+        list_cloning_vectors,
+        recommend_base_editor_endpoint,
+    )
+
+    # Nuclease-aware on-target scoring for 23-nt Cas12a
+    ot_c12 = get_on_target_score(OnTargetRequest(
+        guide_sequence="GAGTCCGAGCAGAAGAAGAATTT",
+        pam_motif="TTTV",
+        nuclease_id="cas12a_cpf1",
+    ))
+    assert ot_c12["nuclease_id"] == "cas12a_cpf1"
+    assert ot_c12["tier"] != "INVALID"
+
+    # Base editor recommender endpoint (pos 5 C with pos 7 bystander C -> YE1-BE4max wins cleanly)
+    rec = recommend_base_editor_endpoint(BaseEditRecommendRequest(
+        protospacer_sequence="GAGTCTCAGAGAAGAAGAAG",
+        target_position=5,
+        reading_frame_offset=0,
+    ))
+    assert rec["best_editor_id"] == "ye1_be4max"
+    assert len(rec["comparisons"]) == 3
+
+    # epegRNA + PE3 endpoint
+    peg = design_pegrna_endpoint(PrimeEditRequest(
+        target_guide="GAGTCCGAGCAGAAGAAGAA",
+        edit_type="SUBSTITUTION",
+        edit_offset_from_nick=4,
+        desired_sequence="T",
+        pe_system="PE3",
+        epeg_motif="EVOPREQ1",
+    ))
+    assert peg["pe_system"] == "PE3"
+    assert peg["epeg_motif"] == "EVOPREQ1"
+    assert len(peg["nicking_sgrnas"]) >= 1
+
+    # Cloning vectors & oligo design endpoint
+    vecs = list_cloning_vectors()
+    assert "lenticrisprv2_bsmbi" in vecs
+    ol_res = design_cloning_oligos_endpoint(CloningOligoRequest(
+        guide_sequence="CTAACAGTTGCTTTTATCAC",
+        vector_id="lenticrisprv2_bsmbi",
+        nuclease_id="sp_cas9",
+        rnp_reactions=4,
+    ))
+    assert ol_res["u6_5prime_g_prepended"] is True
+    assert ol_res["sense_oligo_5to3"].startswith("CACCG")
+    assert ol_res["rnp_formulation"]["cas_protein_ul"] > 0
+
+
 
 
 

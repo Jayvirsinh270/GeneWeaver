@@ -137,7 +137,7 @@ def cmd_scan(args):
     hits = [h for h in scan_res.hits if h.hsu_score >= args.min_score]
     hits.sort(key=lambda h: h.hsu_score, reverse=True)
     m = scan_res.metrics
-    on_target = evaluate_on_target_efficiency(clean_guide, clean_pam)
+    on_target = evaluate_on_target_efficiency(clean_guide, clean_pam, nuclease_id=nuc.id)
 
     console.print(
         Panel.fit(
@@ -213,6 +213,7 @@ def cmd_search_gene(args):
             max_candidates=args.top,
             pam_orientation=nuc.pam_orientation,
             guide_length=nuc.guide_length_nt,
+            nuclease_id=nuc.id,
         )
         table = Table(
             title=f"{entry.gene_symbol} ({entry.chromosome}) — {entry.disease_indication} [{entry.source}]",
@@ -538,6 +539,78 @@ def cmd_design_hdr(args):
         console.print(f"[bold green]Exported HDR donor template to {args.output}[/bold green]")
 
 
+def cmd_design_oligos(args):
+    """Designs Golden Gate cloning oligo duplexes and RNP stoichiometry for a guide."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.cloning_designer import calculate_rnp_formulation, design_cloning_oligos
+
+    console = Console()
+    oligo = design_cloning_oligos(
+        guide_seq=args.guide,
+        vector_id=args.vector,
+        nuclease_id=args.nuclease,
+        enforce_u6_g=not args.no_u6_g,
+    )
+    rnp = calculate_rnp_formulation(
+        nuclease_id=args.nuclease,
+        reaction_count=args.rxns,
+    )
+
+    qc_tag = "[bold green]CLONING COMPATIBLE[/bold green]" if oligo.cloning_compatible else "[bold yellow]CHECK WARNINGS[/bold yellow]"
+    console.print(
+        Panel.fit(
+            f"[bold cyan]Wet-Lab Cloning Oligo & RNP Architect[/bold cyan]\n"
+            f"Vector: [bold]{oligo.vector_name}[/bold] ({oligo.restriction_enzyme}) | QC: {qc_tag}\n"
+            f"Nuclease: [bold]{oligo.nuclease_name}[/bold] | U6 5'-G Prepended: [bold]{'Yes' if oligo.u6_5prime_g_prepended else 'No'}[/bold]",
+            border_style="cyan",
+        )
+    )
+
+    table = Table(title="Synthesizable Oligo Pair & RNP Mix", border_style="green")
+    table.add_column("Item", style="cyan")
+    table.add_column("Details", style="bold")
+    table.add_row(f"Sense Oligo ({oligo.sense_length_nt} nt)", oligo.sense_oligo_5to3)
+    table.add_row(f"Antisense Oligo ({oligo.antisense_length_nt} nt)", oligo.antisense_oligo_5to3)
+    table.add_row("Spacer GC / Tm", f"{oligo.sense_gc_pct}% GC | {oligo.sense_tm_c}°C")
+    table.add_row(
+        f"RNP Mix ({rnp.reaction_count} rxn + {rnp.overage_pct:.0f}% overage)",
+        f"Cas: {rnp.cas_protein_ul} uL ({rnp.cas_mass_ug} ug) + sgRNA: {rnp.sgrna_ul} uL + 10x Buf: {rnp.buffer_10x_ul} uL + H2O: {rnp.water_ul} uL",
+    )
+    console.print(table)
+    for w in oligo.warnings:
+        console.print(f"[yellow]Warning:[/yellow] {w}")
+
+    if args.output:
+        parent = os.path.dirname(args.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if args.output.lower().endswith(".json"):
+            with open(args.output, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "oligo": oligo.__dict__,
+                        "rnp_formulation": rnp.__dict__,
+                    },
+                    fh,
+                    indent=2,
+                )
+        else:
+            with open(args.output, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.writer(fh)
+                writer.writerow([
+                    "Guide_Seq", "Vector", "Enzyme", "Sense_Oligo_5to3",
+                    "Antisense_Oligo_5to3", "U6_5G_Added", "Cloning_Compatible",
+                ])
+                writer.writerow([
+                    oligo.guide_seq, oligo.vector_name, oligo.restriction_enzyme,
+                    oligo.sense_oligo_5to3, oligo.antisense_oligo_5to3,
+                    oligo.u6_5prime_g_prepended, oligo.cloning_compatible,
+                ])
+        console.print(f"[bold green]Exported cloning oligos to {args.output}[/bold green]")
+
+
 def cmd_doctor(_args):
     """Prints GeneWeaver environment, backend, dependency, and hardware diagnostics."""
     import platform
@@ -664,6 +737,15 @@ def main():
     p_hdr.add_argument("--no-silent-shield", action="store_true", help="Disable silent PAM-blocking mutation")
     p_hdr.add_argument("--output", type=str, default="", help="Optional export file (.json, .fa, or .csv)")
 
+    # Subcommand: design-oligos
+    p_oligo = subparsers.add_parser("design-oligos", help="Design Golden Gate cloning oligos & RNP stoichiometry")
+    p_oligo.add_argument("--guide", type=str, default="GAGTCCGAGCAGAAGAAGAA", help="Target guide spacer")
+    p_oligo.add_argument("--vector", type=str, default="lenticrisprv2_bsmbi", help="Vector ID (lenticrisprv2_bsmbi, px330_bbsi, pu6_pegrna_bsai, cas12a_py010_bsmbi, t7_ivt_rnp)")
+    p_oligo.add_argument("--nuclease", type=str, default="sp_cas9", help="Nuclease system ID")
+    p_oligo.add_argument("--rxns", type=int, default=4, help="Number of RNP complexing reactions")
+    p_oligo.add_argument("--no-u6-g", action="store_true", help="Disable automatic U6 5'-G overhang addition")
+    p_oligo.add_argument("--output", type=str, default="", help="Optional export file (.csv or .json)")
+
     # Subcommand: doctor
     subparsers.add_parser("doctor", help="Inspect runtime dependencies, CUDA backend & hardware telemetry")
 
@@ -684,6 +766,8 @@ def main():
         cmd_tile_gene(args)
     elif args.command == "design-hdr":
         cmd_design_hdr(args)
+    elif args.command == "design-oligos":
+        cmd_design_oligos(args)
     elif args.command == "doctor":
         cmd_doctor(args)
     else:

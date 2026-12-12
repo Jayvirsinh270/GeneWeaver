@@ -261,5 +261,34 @@ def test_hdr_designer_tab_and_nuclease_3d_viewer():
     assert at.session_state["api_pg_result"]["response"]["payload_seq"] == "GAATTC"
 
 
+def test_base_recommend_epeg_and_cloning_ui():
+    at = AppTest.from_file(APP_PATH, default_timeout=25)
+    at.run()
+    assert not at.exception
+
+    # Exercise Base Editing reading-frame & PE3 + evopreQ1 in Workspace 4
+    at.segmented_control(key="workspace_nav").set_value("🎯 Base & Prime").run()
+    assert not at.exception
+    at.selectbox(key="be_reading_frame_sel").set_value(0).run()
+    at.selectbox(key="pe_system_select").set_value("PE3").run()
+    at.selectbox(key="pe_epeg_motif_select").set_value("EVOPREQ1").run()
+    assert not at.exception
+
+    # Exercise Cloning Oligo Duplex & RNP calculator in Workspace 2
+    at.segmented_control(key="workspace_nav").set_value("🔬 DNA & 3D").run()
+    assert not at.exception
+    at.selectbox(key="insp_cloning_vec_select").set_value("px330_bbsi").run()
+    assert not at.exception
+
+    # Exercise /api/v1/cloning/oligos in Exports & API playground
+    at.segmented_control(key="workspace_nav").set_value("📦 Exports & API").run()
+    assert not at.exception
+    at.selectbox(key="api_pg_endpoint").set_value("/api/v1/cloning/oligos").run()
+    at.button(key="api_pg_run_btn").click().run()
+    assert not at.exception
+    assert at.session_state["api_pg_result"]["status_code"] == 200
+    assert "sense_oligo_5to3" in at.session_state["api_pg_result"]["response"]
+
+
 
 

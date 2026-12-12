@@ -19,6 +19,11 @@ from geneweaver.exceptions import InvalidGuideError, InvalidPamError
 from geneweaver.cuda.router import EngineRouter
 from geneweaver.biology.cfd import score_hit_cfd
 from geneweaver.biology.batch_screener import screen_guides_batch
+from geneweaver.biology.cloning_designer import (
+    calculate_rnp_formulation,
+    design_cloning_oligos,
+    get_supported_cloning_vectors,
+)
 from geneweaver.biology.multiplex import (
     MultiplexTargetInput,
     analyze_multiplex_panel,
@@ -50,6 +55,7 @@ from geneweaver.biology.nucleases import (
 )
 from geneweaver.biology.base_editor import (
     get_supported_base_editors,
+    recommend_best_base_editor,
     simulate_base_editing,
     design_pegrna,
 )
@@ -126,12 +132,20 @@ class AlignRequest(BaseModel):
 class OnTargetRequest(BaseModel):
     guide_sequence: str = Field(..., description="Guide spacer sequence", examples=["GAGTCCGAGCAGAAGAAGAA"])
     pam_motif: str = Field("NGG", description="PAM motif", examples=["NGG"])
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system ID")
 
 
 class BaseEditRequest(BaseModel):
     protospacer_sequence: str = Field(..., description="20-nt guide spacer sequence", examples=["GAGTCCGAGCAGAAGAAGAA"])
     target_position: int = Field(..., ge=1, le=20, description="1-indexed target base position to deaminate", examples=[5])
-    editor_id: str = Field("be4max", description="Base editor system: be4max, ancbe4max, abe8e, abe7_10")
+    editor_id: str = Field("be4max", description="Base editor system: be4max, ancbe4max, ye1_be4max, abe8e, abe8e_v106w, abe7_10")
+    reading_frame_offset: Optional[int] = Field(None, ge=0, le=2, description="Optional coding reading frame offset (0, 1, or 2)")
+
+
+class BaseEditRecommendRequest(BaseModel):
+    protospacer_sequence: str = Field(..., description="20-nt guide spacer sequence", examples=["GAGTCTTTGAGAAGAAGAAG"])
+    target_position: int = Field(..., ge=1, le=20, description="1-indexed target base position to deaminate", examples=[5])
+    reading_frame_offset: Optional[int] = Field(None, ge=0, le=2, description="Optional coding reading frame offset (0, 1, or 2)")
 
 
 class PrimeEditRequest(BaseModel):
@@ -139,8 +153,23 @@ class PrimeEditRequest(BaseModel):
     edit_type: str = Field("SUBSTITUTION", description="Mutation type: SUBSTITUTION, INSERTION, DELETION")
     edit_offset_from_nick: int = Field(4, description="Distance (bp) from Cas9 nick position (nt 17-18)")
     desired_sequence: str = Field(..., description="Sequence to synthesize into target locus", examples=["T"])
-    flanking_downstream_dna: Optional[str] = Field("GACGTACTGACGTACGTACT", description="Downstream reference DNA for homology arm")
+    flanking_downstream_dna: Optional[str] = Field(
+        "GACGTACTGACGTACGTACTGGATCGATCGACTAGCTAGCATGCCATGGCTAGCTAGCATCGATCGTAGCATCGATCGACTAGCTAG",
+        description="Downstream reference DNA for homology arm and PE3 nicking sgRNA search",
+    )
     pbs_length: int = Field(13, ge=9, le=17, description="Primer Binding Site length (nt)")
+    pe_system: str = Field("PE2", description="Prime editing strategy: PE2, PE3, PE3b, PE4max, PE5max")
+    epeg_motif: str = Field("NONE", description="3' epegRNA stabilization pseudoknot: NONE, EVOPREQ1, TMPKNOT")
+
+
+class CloningOligoRequest(BaseModel):
+    guide_sequence: str = Field(..., description="CRISPR guide spacer matching active nuclease length", examples=["GAGTCCGAGCAGAAGAAGAA"])
+    vector_id: str = Field("lenticrisprv2_bsmbi", description="Target cloning vector or T7 IVT template ID")
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system ID")
+    enforce_u6_g: bool = Field(True, description="Prepend 5'-G (with 3'-C antisense) when U6 spacer does not start with G")
+    rnp_reactions: int = Field(1, ge=1, le=384, description="Number of RNP reactions for stoichiometry recipe")
+    cas_stock_um: float = Field(20.0, gt=0.0, description="Purified Cas protein stock concentration (uM)")
+    sgrna_stock_um: float = Field(100.0, gt=0.0, description="Synthetic sgRNA stock concentration (uM)")
 
 
 class PrimerRequest(BaseModel):
@@ -390,7 +419,7 @@ def align_target(req: AlignRequest):
                 "sequence": h.sequence
             })
 
-    on_target = evaluate_on_target_efficiency(clean_g, clean_pam)
+    on_target = evaluate_on_target_efficiency(clean_g, clean_pam, nuclease_id=nuc.id)
 
     return {
         "guide_used": clean_g,
@@ -411,16 +440,19 @@ def align_target(req: AlignRequest):
 
 @app.post("/api/v1/on-target", summary="Doench 2016 Rule Set 2 Cutting Efficiency")
 def get_on_target_score(req: OnTargetRequest):
+    nuc_dict = get_supported_nucleases()
+    nuc = nuc_dict.get(req.nuclease_id, nuc_dict["sp_cas9"])
     try:
-        clean_g = validate_and_clean_guide(req.guide_sequence)
+        clean_g = validate_and_clean_guide(req.guide_sequence, expected_length=nuc.guide_length_nt)
         clean_pam = validate_and_clean_pam(req.pam_motif)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-    res = evaluate_on_target_efficiency(clean_g, clean_pam)
+    res = evaluate_on_target_efficiency(clean_g, clean_pam, nuclease_id=nuc.id)
     return {
         "guide_sequence": clean_g,
         "pam_motif": clean_pam,
+        "nuclease_id": nuc.id,
         "on_target_score": res.score,
         "tier": res.tier,
         "summary": res.summary,
@@ -446,7 +478,12 @@ def simulate_base_edit_endpoint(req: BaseEditRequest):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     try:
-        res = simulate_base_editing(clean_g, req.target_position, req.editor_id)
+        res = simulate_base_editing(
+            clean_g,
+            req.target_position,
+            req.editor_id,
+            reading_frame_offset=req.reading_frame_offset,
+        )
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
 
@@ -476,13 +513,63 @@ def simulate_base_edit_endpoint(req: BaseEditRequest):
             }
             for b in res.bystanders_found
         ],
+        "codon_impacts": [
+            {
+                "allele_label": ci.allele_label,
+                "codon_index": ci.codon_index,
+                "wt_codon": ci.wt_codon,
+                "edited_codon": ci.edited_codon,
+                "wt_aa": ci.wt_aa,
+                "edited_aa": ci.edited_aa,
+                "consequence": ci.consequence,
+            }
+            for ci in res.codon_impacts
+        ],
         "all_possible_alleles": res.all_possible_alleles,
         "biophysical_verdict": res.biophysical_verdict,
         "remediation_guidance": res.remediation_guidance
     }
 
 
-@app.post("/api/v1/prime-edit", summary="Prime Editing pegRNA Architect")
+@app.post("/api/v1/base-edit/recommend", summary="Recommend & Rank Optimal Base Editor Across CBE/ABE Suite")
+def recommend_base_editor_endpoint(req: BaseEditRecommendRequest):
+    try:
+        clean_g = validate_and_clean_guide(req.protospacer_sequence, expected_length=20)
+        rec = recommend_best_base_editor(
+            clean_g,
+            req.target_position,
+            reading_frame_offset=req.reading_frame_offset,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "target_base": rec.target_base,
+        "target_position": rec.target_position,
+        "required_modality": rec.required_modality,
+        "best_editor_id": rec.best_editor_id,
+        "best_editor_name": rec.best_editor_name,
+        "summary": rec.summary,
+        "comparisons": [
+            {
+                "rank": c.rank,
+                "editor_id": c.editor_id,
+                "editor_name": c.editor_name,
+                "editor_type": c.editor_type,
+                "window_range": list(c.window_range),
+                "in_window": c.in_window,
+                "on_target_efficiency_pct": c.on_target_efficiency_pct,
+                "product_purity_pct": c.product_purity_pct,
+                "bystander_count": c.bystander_count,
+                "composite_rank_score": c.composite_rank_score,
+                "verdict_tag": c.verdict_tag,
+            }
+            for c in rec.comparisons
+        ],
+    }
+
+
+@app.post("/api/v1/prime-edit", summary="Prime Editing pegRNA / epegRNA & PE3 Architect")
 def design_pegrna_endpoint(req: PrimeEditRequest):
     try:
         clean_g = validate_and_clean_guide(req.target_guide, expected_length=20)
@@ -494,8 +581,10 @@ def design_pegrna_endpoint(req: PrimeEditRequest):
         edit_type=req.edit_type,
         edit_offset_from_nick=req.edit_offset_from_nick,
         desired_sequence=req.desired_sequence,
-        flanking_downstream_dna=req.flanking_downstream_dna or "GACGTACTGACGTACGTACT",
-        pbs_length=req.pbs_length
+        flanking_downstream_dna=req.flanking_downstream_dna or "GACGTACTGACGTACGTACTGGATCGATCGACTAGCTAGCATGCCATGGCTAGCTAG",
+        pbs_length=req.pbs_length,
+        pe_system=req.pe_system,
+        epeg_motif=req.epeg_motif,
     )
 
     return {
@@ -503,6 +592,10 @@ def design_pegrna_endpoint(req: PrimeEditRequest):
         "scaffold_seq": peg.scaffold_seq,
         "rtt_seq": peg.rtt_seq,
         "pbs_seq": peg.pbs_seq,
+        "pe_system": peg.pe_system,
+        "epeg_motif": peg.epeg_motif,
+        "epeg_linker_seq": peg.epeg_linker_seq,
+        "epeg_motif_seq": peg.epeg_motif_seq,
         "composite_pegrna_seq": peg.composite_pegrna_seq,
         "intended_mutation": peg.intended_mutation,
         "pbs_length_nt": peg.pbs_length_nt,
@@ -513,6 +606,19 @@ def design_pegrna_endpoint(req: PrimeEditRequest):
         "nick_to_edit_distance_bp": peg.nick_to_edit_distance_bp,
         "feasibility_score": peg.feasibility_score,
         "feasibility_tier": peg.feasibility_tier,
+        "nicking_sgrnas": [
+            {
+                "spacer_seq": n.spacer_seq,
+                "pam": n.pam,
+                "strand": n.strand,
+                "nick_offset_from_primary_bp": n.nick_offset_from_primary_bp,
+                "strategy_tag": n.strategy_tag,
+                "gc_pct": n.gc_pct,
+                "quality_note": n.quality_note,
+            }
+            for n in peg.nicking_sgrnas
+        ],
+        "warnings": peg.warnings,
         "recommendations": peg.recommendations
     }
 
@@ -1303,5 +1409,61 @@ def design_hdr_endpoint(req: HDRDesignRequest):
         "synthesis_modality": res.synthesis_modality,
         "biophysical_notes": res.biophysical_notes,
         "clinical_guidance": res.clinical_guidance,
+    }
+
+
+@app.get("/api/v1/cloning/vectors", summary="List Supported sgRNA Cloning Backbones & IVT Templates")
+def list_cloning_vectors():
+    return get_supported_cloning_vectors()
+
+
+@app.post("/api/v1/cloning/oligos", summary="Design Golden-Gate Cloning Oligos & RNP Stoichiometry Mix")
+def design_cloning_oligos_endpoint(req: CloningOligoRequest):
+    try:
+        oligo = design_cloning_oligos(
+            guide_seq=req.guide_sequence,
+            vector_id=req.vector_id,
+            nuclease_id=req.nuclease_id,
+            enforce_u6_g=req.enforce_u6_g,
+        )
+        rnp = calculate_rnp_formulation(
+            nuclease_id=req.nuclease_id,
+            reaction_count=req.rnp_reactions,
+            cas_stock_um=req.cas_stock_um,
+            sgrna_stock_um=req.sgrna_stock_um,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "guide_seq": oligo.guide_seq,
+        "nuclease_id": oligo.nuclease_id,
+        "nuclease_name": oligo.nuclease_name,
+        "vector_id": oligo.vector_id,
+        "vector_name": oligo.vector_name,
+        "restriction_enzyme": oligo.restriction_enzyme,
+        "promoter": oligo.promoter,
+        "sense_oligo_5to3": oligo.sense_oligo_5to3,
+        "antisense_oligo_5to3": oligo.antisense_oligo_5to3,
+        "sense_length_nt": oligo.sense_length_nt,
+        "antisense_length_nt": oligo.antisense_length_nt,
+        "sense_gc_pct": oligo.sense_gc_pct,
+        "sense_tm_c": oligo.sense_tm_c,
+        "u6_5prime_g_prepended": oligo.u6_5prime_g_prepended,
+        "full_crrna_transcript_5to3": oligo.full_crrna_transcript_5to3,
+        "cloning_compatible": oligo.cloning_compatible,
+        "warnings": oligo.warnings,
+        "protocol_notes": oligo.protocol_notes,
+        "rnp_formulation": {
+            "reaction_count": rnp.reaction_count,
+            "cas_protein_ul": rnp.cas_protein_ul,
+            "sgrna_ul": rnp.sgrna_ul,
+            "buffer_10x_ul": rnp.buffer_10x_ul,
+            "water_ul": rnp.water_ul,
+            "total_mix_ul": rnp.total_mix_ul,
+            "cas_mass_ug": rnp.cas_mass_ug,
+            "sgrna_mass_ug": rnp.sgrna_mass_ug,
+            "assembly_protocol": rnp.assembly_protocol,
+        },
     }
 

@@ -10,7 +10,7 @@ import pandas as pd
 
 from geneweaver.biology.gene_search import GENE_DATABASE, extract_and_design_sgrnas_for_gene
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
-from geneweaver.cli import cmd_design_hdr, cmd_doctor, cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene, cmd_tile_gene
+from geneweaver.cli import cmd_design_hdr, cmd_design_oligos, cmd_doctor, cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene, cmd_tile_gene
 from geneweaver.tui.app import GeneWeaverApp
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
 
@@ -249,5 +249,23 @@ def test_expanded_clinical_gene_database_and_new_cli_commands(tmp_path: Path, ca
     assert hdr_json.exists()
     hdr_data = json.loads(hdr_json.read_text(encoding="utf-8"))
     assert "GAATTC" in hdr_data["full_donor_seq"]
+
+    # Test CLI design-oligos with JSON export
+    oligo_json = tmp_path / "oligos.json"
+    oligo_args = argparse.Namespace(
+        guide="CTAACAGTTGCTTTTATCAC",
+        vector="lenticrisprv2_bsmbi",
+        nuclease="sp_cas9",
+        rxns=4,
+        no_u6_g=False,
+        output=str(oligo_json),
+    )
+    cmd_design_oligos(oligo_args)
+    oligo_out = capsys.readouterr().out
+    assert "Cloning Oligo & RNP Architect" in oligo_out
+    assert oligo_json.exists()
+    oligo_data = json.loads(oligo_json.read_text(encoding="utf-8"))
+    assert oligo_data["oligo"]["u6_5prime_g_prepended"] is True
+    assert oligo_data["rnp_formulation"]["reaction_count"] == 4
 
 

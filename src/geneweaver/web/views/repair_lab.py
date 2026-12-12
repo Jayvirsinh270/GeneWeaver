@@ -627,47 +627,30 @@ def render_repair_lab_workspace(
         )
 
         hdr_benchmarks = get_clinical_hdr_benchmarks()
+        def _load_hdr_benchmark(bench_key: str) -> None:
+            b = hdr_benchmarks[bench_key]
+            st.session_state["hdr_ctx_input"] = str(b["context_dna"])
+            st.session_state["hdr_cut_input"] = int(b["cut_index"])
+            st.session_state["hdr_edit_type"] = str(b["edit_type"])
+            st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
+            st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
+            st.session_state["hdr_del_len"] = int(b["delete_length"])
+            st.session_state["hdr_format_sel"] = str(b["donor_format"])
+
         if "hdr_ctx_input" not in st.session_state:
-            b0 = hdr_benchmarks["hbb_sickle_correction"]
-            st.session_state["hdr_ctx_input"] = str(b0["context_dna"])
-            st.session_state["hdr_cut_input"] = int(b0["cut_index"])
-            st.session_state["hdr_edit_type"] = str(b0["edit_type"])
-            st.session_state["hdr_edit_offset"] = int(b0["edit_offset"])
-            st.session_state["hdr_desired_seq"] = str(b0["desired_seq"])
-            st.session_state["hdr_del_len"] = int(b0["delete_length"])
-            st.session_state["hdr_format_sel"] = str(b0["donor_format"])
+            _load_hdr_benchmark("hbb_sickle_correction")
 
         hb1, hb2, hb3, hb4 = st.columns(4)
-        with hb1:
-            if st.button("🩸 HBB Sickle Fix (E6V→E6)", width="stretch", key="btn_hdr_hbb"):
-                b = hdr_benchmarks["hbb_sickle_correction"]
-                st.session_state["hdr_ctx_input"] = str(b["context_dna"])
-                st.session_state["hdr_cut_input"] = int(b["cut_index"])
-                st.session_state["hdr_edit_type"] = str(b["edit_type"])
-                st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
-                st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
-                st.session_state["hdr_format_sel"] = str(b["donor_format"])
-                st.rerun()
-        with hb2:
-            if st.button("🧪 EcoRI RFLP Knock-In", width="stretch", key="btn_hdr_ecori"):
-                b = hdr_benchmarks["ecori_rflp_tag"]
-                st.session_state["hdr_ctx_input"] = str(b["context_dna"])
-                st.session_state["hdr_cut_input"] = int(b["cut_index"])
-                st.session_state["hdr_edit_type"] = str(b["edit_type"])
-                st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
-                st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
-                st.session_state["hdr_format_sel"] = str(b["donor_format"])
-                st.rerun()
-        with hb3:
-            if st.button("✨ HiBiT Reporter Tag", width="stretch", key="btn_hdr_hibit"):
-                b = hdr_benchmarks["hibit_epitope_tag"]
-                st.session_state["hdr_ctx_input"] = str(b["context_dna"])
-                st.session_state["hdr_cut_input"] = int(b["cut_index"])
-                st.session_state["hdr_edit_type"] = str(b["edit_type"])
-                st.session_state["hdr_edit_offset"] = int(b["edit_offset"])
-                st.session_state["hdr_desired_seq"] = str(b["desired_seq"])
-                st.session_state["hdr_format_sel"] = str(b["donor_format"])
-                st.rerun()
+        hdr_preset_buttons = [
+            (hb1, "🩸 HBB Sickle Fix (E6V→E6)", "hbb_sickle_correction", "btn_hdr_hbb"),
+            (hb2, "🧪 EcoRI RFLP Knock-In", "ecori_rflp_tag", "btn_hdr_ecori"),
+            (hb3, "✨ HiBiT Reporter Tag", "hibit_epitope_tag", "btn_hdr_hibit"),
+        ]
+        for col_w, lbl_w, b_key, wid_key in hdr_preset_buttons:
+            with col_w:
+                if st.button(lbl_w, width="stretch", key=wid_key):
+                    _load_hdr_benchmark(b_key)
+                    st.rerun()
         with hb4:
             if st.button("🔄 Sync Active Target (±100 bp)", width="stretch", key="btn_hdr_sync"):
                 h_ctx, h_cut, _ = _resolve_active_target_context(raw_guide, raw_pam, curr_nuc, fasta_path, flank_bp=100)

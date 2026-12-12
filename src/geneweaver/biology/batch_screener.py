@@ -185,7 +185,7 @@ def screen_guides_batch(
             total_bp = scan_res.metrics.total_base_pairs
             backend_used = scan_res.backend_name
 
-        on_target = evaluate_on_target_efficiency(guide, clean_pam)
+        on_target = evaluate_on_target_efficiency(guide, clean_pam, nuclease_id=nuc.id)
         gc_pct = calculate_gc_content(guide)
         tm_c = estimate_melting_temp(guide)
 

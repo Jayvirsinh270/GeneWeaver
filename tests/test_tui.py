@@ -79,6 +79,20 @@ def test_tui_filter_and_fasta_scan(tmp_path):
     app.action_cycle_preset()
     assert app.active_preset_name == "Casgevy (BCL11A)"
     assert len(app.target_guide) == 23
+
+    # Test sort cycling (s) and bulge toggle (b)
+    assert app.sort_mode == "HSU_DESC"
+    app.action_cycle_sort()
+    assert app.sort_mode == "MM_ASC"
+    sorted_mm = app.filtered_candidates()
+    assert sorted_mm[0].mismatches <= sorted_mm[-1].mismatches
+    app.action_cycle_sort()
+    assert app.sort_mode == "POS_ASC"
+
+    assert app.include_bulges is False
+    app.action_toggle_bulges()
+    assert app.include_bulges is True
+
     out_csv = tmp_path / "tui_export.csv"
     written = app.export_candidates_csv(str(out_csv))
     assert written == str(out_csv)

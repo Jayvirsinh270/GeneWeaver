@@ -56,6 +56,8 @@ class AlignmentVisualizer(Static):
     """Displays base-by-base DNA mismatch inspector with Rich ANSI styling."""
     target_guide = reactive("GAGTCCGAGCAGAAGAAGAA")
     pam_motif = reactive("NGG")
+    seed_start = reactive(11)
+    seed_end = reactive(20)
     selected_hit: reactive[Optional[OffTargetHit]] = reactive(None)
 
     def render(self) -> Panel:
@@ -73,8 +75,10 @@ class AlignmentVisualizer(Static):
         pam_len = len(self.pam_motif)
 
         t_text = Text("Target (5'-3'):  ", style="bold cyan")
-        for b in guide:
-            t_text.append(f"{b} ", style="bold cyan")
+        for idx, b in enumerate(guide):
+            pos = idx + 1
+            b_style = "bold bright_magenta" if self.seed_start <= pos <= self.seed_end else "bold cyan"
+            t_text.append(f"{b} ", style=b_style)
         t_text.append(" [ ", style="dim")
         t_text.append(" ".join(self.pam_motif), style="bold green")
         t_text.append(" ]", style="dim")
@@ -128,6 +132,8 @@ class GeneWeaverApp(App):
         ("q", "quit", "Quit"),
         ("space", "toggle_pause", "Pause/Resume"),
         ("f", "cycle_filter", "Filter Risk"),
+        ("s", "cycle_sort", "Sort Order"),
+        ("b", "toggle_bulges", "Toggle Bulges"),
         ("n", "cycle_nuclease", "Switch Nuclease"),
         ("p", "cycle_preset", "Cycle Preset"),
         ("r", "run_scan", "Scan FASTA"),
@@ -173,10 +179,13 @@ class GeneWeaverApp(App):
     total_bp = reactive(1_000_000)
     is_paused = reactive(False)
     risk_filter = reactive("ALL")
+    sort_mode = reactive("HSU_DESC")
+    include_bulges = reactive(False)
     nuclease_id = reactive("sp_cas9")
     active_preset_name = reactive("Benchmark")
 
     _FILTER_MODES = ("ALL", "HIGH_RISK", "MODERATE+")
+    _SORT_MODES = ("HSU_DESC", "MM_ASC", "POS_ASC")
     _NUCLEASE_CYCLE = ("sp_cas9", "hifi_cas9", "sa_cas9", "cas12a_cpf1")
     _PRESET_CYCLE = (
         ("Benchmark", "GAGTCCGAGCAGAAGAAGAA", "NGG"),
@@ -243,16 +252,29 @@ class GeneWeaverApp(App):
         self.run_worker(self._telemetry_worker, thread=True)
 
     def filtered_candidates(self) -> List[OffTargetHit]:
-        """Returns candidates matching the active risk filter."""
+        """Returns candidates matching the active risk filter and sort order."""
         if self.risk_filter == "HIGH_RISK":
-            return [h for h in self.candidates if h.risk_tier == "HIGH_RISK"]
-        if self.risk_filter == "MODERATE+":
-            return [h for h in self.candidates if h.risk_tier in ("HIGH_RISK", "MODERATE_RISK")]
-        return list(self.candidates)
+            items = [h for h in self.candidates if h.risk_tier == "HIGH_RISK"]
+        elif self.risk_filter == "MODERATE+":
+            items = [h for h in self.candidates if h.risk_tier in ("HIGH_RISK", "MODERATE_RISK")]
+        else:
+            items = list(self.candidates)
+
+        if self.sort_mode == "MM_ASC":
+            items.sort(key=lambda h: (h.mismatches, -h.hsu_score))
+        elif self.sort_mode == "POS_ASC":
+            items.sort(key=lambda h: (h.chrom_name, h.global_pos))
+        else:
+            items.sort(key=lambda h: h.hsu_score, reverse=True)
+        return items
 
     def _apply_filter_and_refresh_table(self) -> None:
         """Populates the DataTable with filtered hits and updates the AlignmentVisualizer."""
         self.visible_candidates = self.filtered_candidates()
+        high_n = sum(1 for h in self.candidates if h.risk_tier == "HIGH_RISK")
+        mod_n = sum(1 for h in self.candidates if h.risk_tier == "MODERATE_RISK")
+        low_n = len(self.candidates) - high_n - mod_n
+        bulge_tag = "[green]ON[/green]" if self.include_bulges else "[dim]OFF[/dim]"
         try:
             table = self.query_one(DataTable)
             table.clear()
@@ -270,11 +292,12 @@ class GeneWeaverApp(App):
             inspector.selected_hit = self.visible_candidates[0] if self.visible_candidates else None
             label = self.query_one("#progress_label", Label)
             label.update(
-                f"[bold white]Alignment Candidates[/bold white] · "
+                f"[bold white]Candidates[/bold white] [cyan]{len(self.visible_candidates)}[/cyan]/{len(self.candidates)} "
+                f"([red]H:{high_n}[/red] [yellow]M:{mod_n}[/yellow] [green]L:{low_n}[/green]) · "
                 f"Preset: [green]{self.active_preset_name}[/green] · "
-                f"Nuclease: [magenta]{self.nuclease_id}[/magenta] · "
-                f"Showing [cyan]{len(self.visible_candidates)}[/cyan]/{len(self.candidates)} "
-                f"(Filter: [yellow]{self.risk_filter}[/yellow])"
+                f"Nuc: [magenta]{self.nuclease_id}[/magenta] · "
+                f"Filter: [yellow]{self.risk_filter}[/yellow] · "
+                f"Sort: [cyan]{self.sort_mode}[/cyan] · Bulges: {bulge_tag}"
             )
         except Exception:
             pass
@@ -305,6 +328,7 @@ class GeneWeaverApp(App):
             pam_motif=self.pam_motif,
             max_mismatches=max_mismatches,
             pam_orientation=pam_orient,
+            include_bulges=self.include_bulges,
             nuclease_id=self.nuclease_id,
         )
         res.hits.sort(key=lambda h: h.hsu_score, reverse=True)
@@ -324,6 +348,17 @@ class GeneWeaverApp(App):
         self.risk_filter = self._FILTER_MODES[(idx + 1) % len(self._FILTER_MODES)]
         self._apply_filter_and_refresh_table()
 
+    def action_cycle_sort(self) -> None:
+        """Cycles candidate table sort order between Hsu Score, Mismatches, and Position."""
+        idx = self._SORT_MODES.index(self.sort_mode) if self.sort_mode in self._SORT_MODES else 0
+        self.sort_mode = self._SORT_MODES[(idx + 1) % len(self._SORT_MODES)]
+        self._apply_filter_and_refresh_table()
+
+    def action_toggle_bulges(self) -> None:
+        """Toggles 1-nt DNA/RNA bulge alignment mode for subsequent scans."""
+        self.include_bulges = not self.include_bulges
+        self._apply_filter_and_refresh_table()
+
     def action_cycle_nuclease(self) -> None:
         """Cycles the active CRISPR endonuclease system and adjusts guide/PAM defaults."""
         from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
@@ -337,6 +372,7 @@ class GeneWeaverApp(App):
             inspector = self.query_one(AlignmentVisualizer)
             inspector.target_guide = self.target_guide
             inspector.pam_motif = self.pam_motif
+            inspector.seed_start, inspector.seed_end = nuc.seed_region_range
         except Exception:
             pass
         self._apply_filter_and_refresh_table()

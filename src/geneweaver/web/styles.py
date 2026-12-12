@@ -912,6 +912,68 @@ def inject_theme_css(is_light: bool) -> None:
             font-weight: 700;
         }}
 
+        /* Prime Editing pegRNA & Cloning Oligo Duplex Blueprints */
+        .pe-blueprint {{
+            display: flex;
+            flex-wrap: wrap;
+            align-items: stretch;
+            gap: 8px;
+            padding: 14px 16px;
+            border-radius: 14px;
+            background: var(--surface-card);
+            border: 1px solid var(--surface-border);
+            box-shadow: var(--shadow-card);
+            margin-bottom: 12px;
+        }}
+        .pe-spacer {{
+            flex: 1 1 160px;
+            background: var(--primary-indigo-soft);
+            border: 1px solid var(--tile-seed-border);
+            color: var(--primary-indigo-fg);
+        }}
+        .pe-scaffold {{
+            flex: 1 1 180px;
+            background: var(--surface-subtle);
+            border: 1px solid var(--surface-border-strong);
+            color: var(--text-secondary);
+        }}
+        .pe-rtt {{
+            flex: 0 1 auto;
+            min-width: 130px;
+            background: var(--alert-success-bg);
+            border: 1.5px solid var(--alert-success-border);
+            color: var(--alert-success-title);
+            font-weight: 700;
+        }}
+        .pe-pbs {{
+            flex: 0 1 auto;
+            min-width: 115px;
+            background: var(--tile-match-bg);
+            border: 1.5px solid var(--tile-match-border);
+            color: var(--tile-match-fg);
+            font-weight: 700;
+        }}
+        .pe-motif {{
+            flex: 1 1 160px;
+            background: var(--alert-warn-bg);
+            border: 1.5px solid var(--alert-warn-border);
+            color: var(--alert-warn-title);
+            font-weight: 700;
+        }}
+        .oligo-duplex-card {{
+            background: var(--surface-card);
+            border: 1px solid var(--surface-border);
+            border-left: 4px solid var(--accent-teal);
+            border-radius: 12px;
+            padding: 14px 16px;
+            font-family: var(--font-mono);
+            font-size: 0.84rem;
+            line-height: 1.7;
+            box-shadow: var(--shadow-card);
+            margin-bottom: 10px;
+            overflow-x: auto;
+        }}
+
         /* Sidebar Refinements */
         section[data-testid="stSidebar"] {{
             background: var(--sidebar-bg) !important;

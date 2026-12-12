@@ -10,6 +10,7 @@ import streamlit as st
 from geneweaver.biology.batch_screener import screen_guides_batch
 from geneweaver.biology.gene_search import GENE_DATABASE
 from geneweaver.biology.guide_tiler import tile_sequence_sgrnas
+from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.optimizer import repair_and_optimize_guide
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
@@ -22,7 +23,7 @@ _BASE_CYCLE = {"A": "C", "C": "G", "G": "T", "T": "A"}
 def _sync_scratch_from_text() -> None:
     """Syncs clickable scratchpad buffer when the user edits the text field directly."""
     val = st.session_state.get("scratchpad_text_input", "").upper().strip()
-    filtered = "".join(c for c in val if c in "ACGT")[:20]
+    filtered = "".join(c for c in val if c in "ACGT")
     st.session_state.scratch_seq_buffer = filtered
 
 
@@ -35,7 +36,7 @@ def _sync_scratch_to_active(target_seq: str) -> None:
 def _mutate_scratch_base(idx: int) -> None:
     """Callback to cycle nucleotide at index `idx` (A -> C -> G -> T -> A)."""
     current = st.session_state.get("scratch_seq_buffer", "").upper().strip()
-    if len(current) != 20 or not (0 <= idx < 20):
+    if not current or not (0 <= idx < len(current)):
         return
     mutated = list(current)
     mutated[idx] = _BASE_CYCLE.get(mutated[idx], "A")
@@ -201,17 +202,19 @@ def render_optimizer_workspace(
             "Letters 1–10 (left half) are flexible; letters 11–20 (purple Seed Core) control exact target locking.",
         )
 
-        default_20 = raw_guide[:20].upper()
-        if "scratch_seq_buffer" not in st.session_state:
+        default_20 = normalize_guide_for_nuclease(raw_guide, nuclease_id)
+        req_len = len(default_20)
+        if "scratch_seq_buffer" not in st.session_state or len(st.session_state.scratch_seq_buffer) != req_len:
             st.session_state.scratch_seq_buffer = default_20
+            st.session_state.scratchpad_text_input = default_20
         if "scratchpad_text_input" not in st.session_state:
             st.session_state.scratchpad_text_input = st.session_state.scratch_seq_buffer
 
         sc_col1, sc_col2, sc_col3 = st.columns([2.2, 0.9, 1.1])
         with sc_col1:
             scratch_seq = st.text_input(
-                "20-nt Scratchpad Spacer",
-                max_chars=20,
+                f"{req_len}-nt Scratchpad Spacer",
+                max_chars=req_len,
                 key="scratchpad_text_input",
                 on_change=_sync_scratch_from_text,
             ).upper().strip()
@@ -229,49 +232,52 @@ def render_optimizer_workspace(
             st.write("")
             st.write("")
             if st.button("🚀 Scan This Mutant", type="primary", width="stretch", key="scan_scratch_btn"):
-                if len(scratch_seq) == 20:
+                if len(scratch_seq) == req_len:
                     st.session_state.active_guide = scratch_seq
                     st.session_state.selected_disease_name = "Custom In-Silico Mutant"
                     st.session_state.trigger_scan = True
                     st.rerun()
 
-        if len(scratch_seq) == 20:
-            # Clickable 20-nt interactive nucleotide row
-            st.markdown("##### 🧬 Click any base position to mutate (1–10 Distal · 11–20 Seed Core)")
-            base_cols = st.columns(20)
+        if len(scratch_seq) == req_len:
+            nuc_info = get_supported_nucleases().get(nuclease_id, get_supported_nucleases()["sp_cas9"])
+            s_start, s_end = nuc_info.seed_region_range
+            st.markdown(f"##### 🧬 Click any base position to mutate (Seed Core: {s_start}–{s_end} · {nuc_info.name})")
+            base_cols = st.columns(req_len)
             for idx, ch in enumerate(scratch_seq):
                 pos = idx + 1
-                zone_tag = "S" if pos >= 11 else "D"
+                is_seed = s_start <= pos <= s_end
                 with base_cols[idx]:
                     st.button(
                         f"{ch}\n{pos}",
                         key=f"scratch_base_btn_{idx}",
-                        help=f"Position {pos} ({'Seed Core' if zone_tag == 'S' else 'Distal'}): click to mutate {ch} → {_BASE_CYCLE.get(ch, 'A')}",
+                        help=f"Position {pos} ({'Seed Core' if is_seed else 'Distal'}): click to mutate {ch} → {_BASE_CYCLE.get(ch, 'A')}",
                         width="stretch",
                         on_click=_mutate_scratch_base,
                         args=(idx,),
                     )
 
-            sc_eval = evaluate_on_target_efficiency(scratch_seq, raw_pam[:3])
+            sc_eval = evaluate_on_target_efficiency(scratch_seq, raw_pam, nuclease_id=nuclease_id)
             sc_gc = calculate_gc_content(scratch_seq)
             sc_tm = estimate_melting_temp(scratch_seq)
 
             tiles_html = ""
+            anchor_pos = 1 if nuc_info.pam_orientation == "5_PRIME" else req_len
             for idx, char in enumerate(scratch_seq):
                 pos = idx + 1
-                if pos == 20:
+                if pos == anchor_pos:
                     cls = "match-tile"
                 elif pos in (1, 2) and char == "T":
                     cls = "mismatch-tile"
-                elif pos >= 11:
+                elif s_start <= pos <= s_end:
                     cls = "seed-tile"
                 else:
                     cls = "neutral-tile"
                 tiles_html += f"<span class='base-tile {cls}'>{char}<sub>{pos}</sub></span>"
-            tiles_html += f" &nbsp; <span class='base-tile pam-tile'>{raw_pam[:3]}<sub>PAM</sub></span>"
+            pam_badge = f"<span class='base-tile pam-tile'>{raw_pam}<sub>PAM</sub></span>"
+            tiles_html = f"{pam_badge} &nbsp; {tiles_html}" if nuc_info.pam_orientation == "5_PRIME" else f"{tiles_html} &nbsp; {pam_badge}"
 
             st.markdown(f"<div class='seq-card'>{tiles_html}</div>", unsafe_allow_html=True)
-            st.caption("Indigo tiles (11–20): Intolerant Seed Core · Emerald #20: Optimal 3' anchor · Purple: PAM lock")
+            st.caption(f"Indigo tiles ({s_start}–{s_end}): Intolerant Seed Core · Emerald #{anchor_pos}: PAM-proximal anchor · Purple: PAM lock")
 
             m1, m2, m3, m4 = st.columns(4)
             with m1:
@@ -281,7 +287,7 @@ def render_optimizer_workspace(
             with m3:
                 st.metric("🌡️ Grip Temp" if is_simple else "🌡️ Duplex Tm", f"{sc_tm}°C", delta="Heat Stability" if is_simple else "Wallace Model")
             with m4:
-                seed_gc = calculate_gc_content(scratch_seq[10:20])
+                seed_gc = calculate_gc_content(scratch_seq[max(0, s_start - 1):s_end])
                 st.metric("🔒 Core Grip Balance" if is_simple else "🔒 Seed GC Density", f"{seed_gc}%", delta="Lock Zone" if is_simple else "R-loop Anchor")
 
             if sc_eval.bonuses:
@@ -289,26 +295,37 @@ def render_optimizer_workspace(
             if sc_eval.penalties:
                 st.warning("⚠️ " + " | ".join(sc_eval.penalties))
         else:
-            st.info(f"Enter exactly 20 A/C/G/T nucleotides to activate live biophysical telemetry ({len(scratch_seq)}/20 entered).")
+            st.info(f"Enter exactly {req_len} A/C/G/T nucleotides to activate live biophysical telemetry ({len(scratch_seq)}/{req_len} entered).")
 
     # ---------------- SUBTAB 3: HEAD-TO-HEAD DUEL ----------------
     with sub_duel:
         st.subheader("⚔️ Compare Two DNA Guides Side-by-Side" if is_simple else "⚔️ Head-to-Head Multi-Guide Duel")
         st.caption(
-            "Paste two 20-letter guide options below to quickly see which one cuts more cleanly:"
+            "Paste two guide options below to quickly see which one cuts more cleanly:"
             if is_simple
-            else "Compare two candidate sgRNAs side-by-side to select the optimal clinical lead:"
+            else "Compare two candidate sgRNAs side-by-side under the active nuclease model to select the optimal clinical lead:"
         )
 
+        duel_len = len(normalize_guide_for_nuclease(raw_guide, nuclease_id))
         duel_col1, duel_col2 = st.columns(2)
         with duel_col1:
-            guide_a = st.text_input("Candidate Guide A", value=raw_guide[:20], max_chars=20, key="duel_guide_a").upper().strip()
+            guide_a = st.text_input(
+                f"Candidate Guide A ({duel_len} nt)",
+                value=normalize_guide_for_nuclease(raw_guide, nuclease_id),
+                max_chars=duel_len,
+                key="duel_guide_a",
+            ).upper().strip()
         with duel_col2:
-            guide_b = st.text_input("Candidate Guide B", value="CTAACAGTTGCTTTTATCAC", max_chars=20, key="duel_guide_b").upper().strip()
+            guide_b = st.text_input(
+                f"Candidate Guide B ({duel_len} nt)",
+                value=normalize_guide_for_nuclease("CTAACAGTTGCTTTTATCAC", nuclease_id),
+                max_chars=duel_len,
+                key="duel_guide_b",
+            ).upper().strip()
 
-        if len(guide_a) == 20 and len(guide_b) == 20:
-            ot_a = evaluate_on_target_efficiency(guide_a, "NGG")
-            ot_b = evaluate_on_target_efficiency(guide_b, "NGG")
+        if len(guide_a) == duel_len and len(guide_b) == duel_len:
+            ot_a = evaluate_on_target_efficiency(guide_a, raw_pam, nuclease_id=nuclease_id)
+            ot_b = evaluate_on_target_efficiency(guide_b, raw_pam, nuclease_id=nuclease_id)
 
             d_c1, d_c2 = st.columns(2)
             with d_c1:
@@ -378,13 +395,13 @@ def render_optimizer_workspace(
 
             st.success(f"🏆 **Recommended Lead Candidate:** **{winner}** based on {reason}")
         else:
-            st.warning("Please ensure both Guide A and Guide B are exactly 20 nucleotides.")
+            st.warning(f"Please ensure both Guide A and Guide B are exactly {duel_len} nucleotides.")
 
     # ---------------- SUBTAB 4: BATCH GUIDE SCREENER ----------------
     with sub_batch:
         st.subheader("🏆 Test Many Guides & Pick the Safest Winner" if is_simple else "🏆 Batch Multi-Guide Genome Screener & Pareto Ranker")
         st.caption(
-            "Paste multiple 20-letter guides below to test them all at once — GeneWeaver ranks the strongest & safest guide #1."
+            "Paste multiple guides below to test them all at once — GeneWeaver ranks the strongest & safest guide #1."
             if is_simple
             else "Screen multiple candidate sgRNAs simultaneously against the active genomic FASTA to rank Doench '16 on-target potency against whole-genome off-target specificity."
         )
@@ -396,17 +413,18 @@ def render_optimizer_workspace(
 
         m_cur = st.session_state.get("metrics") or {}
         active_fasta = fasta_path or m_cur.get("fasta_target_path", "")
-        seed_guides = [raw_guide]
+        seed_guides = [normalize_guide_for_nuclease(raw_guide, nuclease_id)]
         try:
-            rep_dossier = repair_and_optimize_guide(raw_guide[:20].ljust(20, "A"), raw_pam[:3])
+            rep_dossier = repair_and_optimize_guide(seed_guides[0], raw_pam, nuclease_id=nuclease_id)
             for cand in rep_dossier.repaired_candidates:
                 if cand.guide_sequence not in seed_guides:
                     seed_guides.append(cand.guide_sequence)
         except Exception:
             pass
         for fallback_g in ("CTAACAGTTGCTTTTATCAC", "TCTTGTTTTCGCTGCAGAAA", "GGTGATTTTGGTCTAGCTAC"):
-            if len(seed_guides) < 5 and fallback_g not in seed_guides:
-                seed_guides.append(fallback_g)
+            norm_fb = normalize_guide_for_nuclease(fallback_g, nuclease_id)
+            if len(seed_guides) < 5 and norm_fb not in seed_guides:
+                seed_guides.append(norm_fb)
 
         if "batch_guides_text" not in st.session_state:
             st.session_state.batch_guides_text = "\n".join(seed_guides)

@@ -4,8 +4,15 @@ Workspace 1: Safety Overview, Whole-Genome Hotspots, Ideogram, Delivery & Candid
 
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
+from geneweaver.biology.nucleases import (
+    apply_nuclease_fidelity,
+    get_supported_nucleases,
+    normalize_guide_for_nuclease,
+)
+from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.web.ideogram import build_karyotype_ideogram_plot
 from geneweaver.web.styles import get_plotly_theme, render_banner, render_simple_guide
 
@@ -417,6 +424,61 @@ def render_safety_scan_workspace(
                         st.caption("✅ " + " | ".join(m["nuclease_advantages"][:2]))
                     if m.get("nuclease_warnings"):
                         st.caption("⚠️ " + " | ".join(m["nuclease_warnings"][:2]))
+
+                    with st.expander("⚖️ **Cross-Nuclease Specificity & AAV Packaging Comparison**", expanded=False):
+                        st.caption(
+                            "Projects how your scanned off-target burden and on-target efficiency scale across all 7 GeneWeaver endonucleases:"
+                        )
+                        nuc_rows = []
+                        off_df = df[df["Mismatches"] > 0] if "Mismatches" in df.columns else df.iloc[0:0]
+                        for n_id, n_prof in get_supported_nucleases().items():
+                            n_guide = normalize_guide_for_nuclease(raw_guide, n_id)
+                            n_ot = evaluate_on_target_efficiency(n_guide, n_prof.canonical_pam, nuclease_id=n_id)
+                            scaled_burden = sum(
+                                apply_nuclease_fidelity(
+                                    float(r["Hsu_Score"]),
+                                    int(r["Mismatches"]),
+                                    nuclease_id=n_id,
+                                    bulge_type=str(r.get("Bulge_Type", "NONE")),
+                                )
+                                for _, r in off_df.iterrows()
+                            )
+                            nuc_rows.append({
+                                "Nuclease": n_prof.name,
+                                "PAM": f"{n_prof.canonical_pam} ({n_prof.pam_orientation})",
+                                "On-Target": n_ot.score,
+                                "Projected Off-Target Burden": round(scaled_burden, 3),
+                                "Specificity Mult": f"{n_prof.specificity_multiplier:.2f}x",
+                                "Single AAV": "✅ Yes" if n_prof.aav_packageable else "LNP / Dual-AAV",
+                            })
+                        nuc_cmp_df = pd.DataFrame(nuc_rows)
+                        fig_nuc = go.Figure(data=[
+                            go.Bar(
+                                name="On-Target Score",
+                                x=nuc_cmp_df["Nuclease"],
+                                y=nuc_cmp_df["On-Target"],
+                                marker_color="#4F46E5",
+                            ),
+                            go.Bar(
+                                name="Scaled Off-Target Burden (x10)",
+                                x=nuc_cmp_df["Nuclease"],
+                                y=(nuc_cmp_df["Projected Off-Target Burden"] * 10.0).round(2),
+                                marker_color="#E11D48",
+                            ),
+                        ])
+                        fig_nuc.update_layout(
+                            barmode="group",
+                            title="Cross-Nuclease On-Target Potency vs. Scaled Off-Target Risk",
+                            template=pt["template"],
+                            paper_bgcolor=pt["paper_bgcolor"],
+                            plot_bgcolor=pt["plot_bgcolor"],
+                            font=dict(color=pt["font_color"]),
+                            height=270,
+                            margin=dict(l=40, r=20, t=45, b=40),
+                            yaxis=dict(gridcolor=pt["grid_color"]),
+                        )
+                        st.plotly_chart(fig_nuc, width="stretch")
+                        st.dataframe(nuc_cmp_df, width="stretch", hide_index=True)
         else:
             st.markdown(
                 f"""

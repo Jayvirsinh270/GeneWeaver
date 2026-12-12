@@ -13,8 +13,10 @@ import streamlit as st
 from geneweaver import __version__
 from geneweaver.api.app import (
     AlignRequest,
+    BaseEditRecommendRequest,
     BaseEditRequest,
     BatchScreenRequest,
+    CloningOligoRequest,
     DeliverySimRequest,
     GuideTileRequest,
     HDRDesignRequest,
@@ -25,20 +27,39 @@ from geneweaver.api.app import (
     align_target,
     analyze_multiplex_endpoint,
     batch_screen_endpoint,
+    design_cloning_oligos_endpoint,
     design_hdr_endpoint,
     design_pegrna_endpoint,
     get_on_target_score,
     predict_repair_endpoint,
+    recommend_base_editor_endpoint,
     simulate_base_edit_endpoint,
     simulate_delivery_endpoint,
     tile_guides_endpoint,
 )
+from geneweaver.biology.cloning_designer import design_cloning_oligos
 from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
 from geneweaver.cuda.router import run_engine_speedup_race
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
 from geneweaver.web.styles import get_plotly_theme, render_simple_guide
+
+
+_API_DISPATCH = {
+    "/api/v1/on-target": (OnTargetRequest, get_on_target_score),
+    "/api/v1/align": (AlignRequest, align_target),
+    "/api/v1/base-edit": (BaseEditRequest, simulate_base_edit_endpoint),
+    "/api/v1/base-edit/recommend": (BaseEditRecommendRequest, recommend_base_editor_endpoint),
+    "/api/v1/prime-edit": (PrimeEditRequest, design_pegrna_endpoint),
+    "/api/v1/batch-screen": (BatchScreenRequest, batch_screen_endpoint),
+    "/api/v1/repair/predict": (IndelPredictRequest, predict_repair_endpoint),
+    "/api/v1/multiplex/analyze": (MultiplexAnalyzeRequest, analyze_multiplex_endpoint),
+    "/api/v1/guides/tile": (GuideTileRequest, tile_guides_endpoint),
+    "/api/v1/hdr/design": (HDRDesignRequest, design_hdr_endpoint),
+    "/api/v1/cloning/oligos": (CloningOligoRequest, design_cloning_oligos_endpoint),
+    "/api/v1/delivery-sim": (DeliverySimRequest, simulate_delivery_endpoint),
+}
 
 
 def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
@@ -59,28 +80,10 @@ def _execute_api_playground_call(endpoint: str, payload: dict) -> dict:
                 "response": json.loads(raw),
             }
     except Exception:
-        # Seamless in-process FastAPI handler fallback
-        if endpoint == "/api/v1/on-target":
-            res = get_on_target_score(OnTargetRequest(**payload))
-        elif endpoint == "/api/v1/align":
-            res = align_target(AlignRequest(**payload))
-        elif endpoint == "/api/v1/base-edit":
-            res = simulate_base_edit_endpoint(BaseEditRequest(**payload))
-        elif endpoint == "/api/v1/prime-edit":
-            res = design_pegrna_endpoint(PrimeEditRequest(**payload))
-        elif endpoint == "/api/v1/batch-screen":
-            res = batch_screen_endpoint(BatchScreenRequest(**payload))
-        elif endpoint == "/api/v1/repair/predict":
-            res = predict_repair_endpoint(IndelPredictRequest(**payload))
-        elif endpoint == "/api/v1/multiplex/analyze":
-            res = analyze_multiplex_endpoint(MultiplexAnalyzeRequest(**payload))
-        elif endpoint == "/api/v1/guides/tile":
-            res = tile_guides_endpoint(GuideTileRequest(**payload))
-        elif endpoint == "/api/v1/hdr/design":
-            res = design_hdr_endpoint(HDRDesignRequest(**payload))
-        else:
-            res = simulate_delivery_endpoint(DeliverySimRequest(**payload))
-
+        schema_cls, handler_fn = _API_DISPATCH.get(
+            endpoint, (DeliverySimRequest, simulate_delivery_endpoint)
+        )
+        res = handler_fn(schema_cls(**payload))
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         return {
             "source": "In-Process FastAPI Engine (Start launch_api.bat for HTTP server)",
@@ -250,6 +253,36 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                     mime="application/json",
                     width="stretch",
                 )
+
+            try:
+                oligo_bundle = design_cloning_oligos(
+                    guide_seq=str(m["guide_used"]),
+                    vector_id=(
+                        "cas12a_py010_bsmbi"
+                        if m.get("nuclease_id") in ("cas12a_cpf1", "cas_mini")
+                        else "lenticrisprv2_bsmbi"
+                    ),
+                    nuclease_id=str(m.get("nuclease_id", "sp_cas9")),
+                )
+                oligo_csv = pd.DataFrame([{
+                    "Guide_Seq": oligo_bundle.guide_seq,
+                    "Nuclease": oligo_bundle.nuclease_name,
+                    "Vector": oligo_bundle.vector_name,
+                    "Enzyme": oligo_bundle.restriction_enzyme,
+                    "Sense_Oligo_5to3": oligo_bundle.sense_oligo_5to3,
+                    "Antisense_Oligo_5to3": oligo_bundle.antisense_oligo_5to3,
+                    "U6_5G_Added": oligo_bundle.u6_5prime_g_prepended,
+                    "Cloning_Compatible": oligo_bundle.cloning_compatible,
+                }]).to_csv(index=False)
+                st.download_button(
+                    label="🧬 Download Ready-to-Order Cloning Oligos (.csv)",
+                    data=oligo_csv,
+                    file_name=f"geneweaver_cloning_oligos_{m['guide_used']}.csv",
+                    mime="text/csv",
+                    key="dl_export_cloning_oligos_csv",
+                )
+            except ValueError:
+                pass
         elif st.session_state.scan_completed:
             st.info("Zero off-target mutations detected to export. Target sequence is 100% specific!")
         else:
@@ -300,12 +333,26 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "target_position": 5,
                 "editor_id": "be4max",
             },
+            "/api/v1/base-edit/recommend": {
+                "protospacer_sequence": "GAGTCTTTGAGAAGAAGAAG",
+                "target_position": 5,
+                "reading_frame_offset": 0,
+            },
             "/api/v1/prime-edit": {
                 "target_guide": guide_20,
                 "edit_type": "SUBSTITUTION",
                 "edit_offset_from_nick": 4,
                 "desired_sequence": "T",
                 "pbs_length": 13,
+                "pe_system": "PE3",
+                "epeg_motif": "EVOPREQ1",
+            },
+            "/api/v1/cloning/oligos": {
+                "guide_sequence": raw_guide,
+                "vector_id": "lenticrisprv2_bsmbi",
+                "nuclease_id": "sp_cas9",
+                "enforce_u6_g": True,
+                "rnp_reactions": 4,
             },
             "/api/v1/guides/tile": {
                 "target_dna_sequence": f"ACGTACGT{guide_20}AGGTTACGCTAACAGTTGCTTTTATCACAGGACGT",

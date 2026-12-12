@@ -252,3 +252,19 @@ def test_nuclease_aware_on_target_and_real_exon_optimizer():
     real_shifts = [c for c in dossier.repaired_candidates if "Real Locus" in c.optimization_strategy]
     assert len(real_shifts) == 1
     assert real_shifts[0].guide_sequence != "GAGTCCGAGCAGAAGAAGAA"
+
+
+def test_batch_screener_cas12a_on_target_parity():
+    from geneweaver.biology.batch_screener import screen_guides_batch
+
+    g_c12 = "GAGTCCGAGCAGAAGAAGAATTT"  # 23 nt Cas12a
+    seq = f"ACGTACGTATTT{g_c12}TGCATGCA"
+    rep = screen_guides_batch(
+        guides=[g_c12],
+        sequence=seq,
+        nuclease_id="cas12a_cpf1",
+        max_mismatches=1,
+    )
+    assert len(rep.results) == 1
+    assert rep.results[0].on_target_tier != "INVALID"
+    assert rep.results[0].on_target_score > 20.0
