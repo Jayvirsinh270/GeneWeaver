@@ -290,5 +290,36 @@ def test_base_recommend_epeg_and_cloning_ui():
     assert "sense_oligo_5to3" in at.session_state["api_pg_result"]["response"]
 
 
+def test_rna_folding_ui_allele_finder_and_api_playground():
+    at = AppTest.from_file(APP_PATH, default_timeout=25)
+    at.run()
+    assert not at.exception
+
+    # Workspace 2 renders sgRNA secondary structure arc diagram & dot-bracket strip
+    at.segmented_control(key="workspace_nav").set_value("🔬 DNA & 3D").run()
+    assert not at.exception
+    md_w2 = "\n".join(el.value for el in at.markdown)
+    assert "rna-fold-strip" in md_w2
+
+    # Workspace 6 Allele-Specific SNV Guide Finder runs and discovers BRAF V600E guides
+    at.segmented_control(key="workspace_nav").set_value("🩺 Patient VCF").run()
+    assert not at.exception
+    at.button(key="run_allele_finder_btn").click().run()
+    assert not at.exception
+    allele_rep = at.session_state["last_allele_design_report"]
+    assert allele_rep is not None
+    assert len(allele_rep.candidates) >= 1
+
+    # Workspace 7 API Playground executes /api/v1/rna-fold cleanly
+    at.segmented_control(key="workspace_nav").set_value("📦 Exports & API").run()
+    assert not at.exception
+    at.selectbox(key="api_pg_endpoint").set_value("/api/v1/rna-fold").run()
+    at.button(key="api_pg_run_btn").click().run()
+    assert not at.exception
+    res = at.session_state["api_pg_result"]
+    assert res["status_code"] == 200
+    assert "dot_bracket_spacer" in res["response"]
+
+
 
 

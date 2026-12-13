@@ -90,9 +90,20 @@ def cmd_scan(args):
 
     if args.tui:
         print("[GeneWeaver] Launching Textual Terminal TUI Dashboard...")
+        from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
         from geneweaver.tui.app import GeneWeaverApp
 
-        app = GeneWeaverApp(target_guide=args.guide, pam_motif=args.pam)
+        nuc_dict = get_supported_nucleases()
+        nuc = nuc_dict.get(args.nuclease, nuc_dict["sp_cas9"])
+        pam = args.pam if args.pam else nuc.canonical_pam
+        guide = normalize_guide_for_nuclease(args.guide, nuc.id)
+        app = GeneWeaverApp(
+            target_guide=guide,
+            pam_motif=pam,
+            fasta_path=args.fasta,
+            nuclease_id=nuc.id,
+            include_bulges=args.include_bulges,
+        )
         app.run()
         return
 
@@ -611,6 +622,144 @@ def cmd_design_oligos(args):
         console.print(f"[bold green]Exported cloning oligos to {args.output}[/bold green]")
 
 
+def cmd_fold_sgrna(args):
+    """Predicts sgRNA/crRNA thermodynamic folding, seed accessibility & scaffold integrity."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.rna_folding import predict_sgrna_folding
+
+    console = Console()
+    rep = predict_sgrna_folding(
+        guide_dna=args.guide,
+        nuclease_id=args.nuclease,
+        suggest_rescues=not args.no_rescues,
+    )
+
+    console.print(
+        Panel.fit(
+            f"[bold cyan]sgRNA Secondary Structure & Scaffold Integrity[/bold cyan]\n"
+            f"Nuclease: [bold]{rep.nuclease_name}[/bold] | Tier: [bold]{rep.folding_tier}[/bold] ({rep.structural_integrity_score}/100)\n"
+            f"Spacer Self ΔG: [bold]{rep.spacer_self_delta_g:.2f} kcal/mol[/bold] | "
+            f"Seed Accessibility: [bold green]{rep.seed_accessibility_pct}%[/bold green] | "
+            f"Scaffold Integrity: [bold]{rep.scaffold_integrity_pct}%[/bold]\n"
+            f"Spacer Fold: [bold magenta]{rep.dot_bracket_spacer}[/bold magenta]",
+            border_style="cyan",
+        )
+    )
+    for w in rep.warnings:
+        console.print(f"[yellow]Warning:[/yellow] {w}")
+
+    if rep.rescue_suggestions:
+        table = Table(title="5'-Distal Hairpin Rescue Mutations", border_style="green")
+        table.add_column("Mutation", style="cyan")
+        table.add_column("Rescued Guide", style="bold")
+        table.add_column("New ΔG", justify="right")
+        table.add_column("New Score", justify="right", style="green")
+        table.add_column("Gain", justify="right")
+        for r in rep.rescue_suggestions:
+            table.add_row(
+                r.mutation_label,
+                r.mutated_guide_dna,
+                f"{r.new_delta_g_kcal:.2f}",
+                f"{r.new_structural_score}/100",
+                f"+{r.score_gain}",
+            )
+        console.print(table)
+
+    if args.output:
+        parent = os.path.dirname(args.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(args.output, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "guide_dna": rep.guide_dna,
+                    "nuclease_id": rep.nuclease_id,
+                    "dot_bracket_spacer": rep.dot_bracket_spacer,
+                    "spacer_self_delta_g": rep.spacer_self_delta_g,
+                    "seed_accessibility_pct": rep.seed_accessibility_pct,
+                    "scaffold_integrity_pct": rep.scaffold_integrity_pct,
+                    "structural_integrity_score": rep.structural_integrity_score,
+                    "folding_tier": rep.folding_tier,
+                    "warnings": rep.warnings,
+                    "rescue_suggestions": [r.__dict__ for r in rep.rescue_suggestions],
+                },
+                fh,
+                indent=2,
+            )
+        console.print(f"[bold green]Exported RNA folding report to {args.output}[/bold green]")
+
+
+def cmd_design_allele_guides(args):
+    """Designs allele-specific CRISPR guides targeting a patient SNV across nucleases."""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from geneweaver.biology.variant_analyzer import (
+        design_allele_specific_guides_for_variant,
+        get_allele_specific_snp_windows,
+    )
+
+    console = Console()
+    windows = get_allele_specific_snp_windows()
+    if args.dna:
+        ref_dna = args.dna
+        snp_idx = args.snp_index
+        ref_b = args.ref
+        alt_b = args.alt
+        label = args.label
+    else:
+        w = windows.get(args.preset, windows["BRAF_rs113488022_V600E"])
+        ref_dna = str(w["ref_dna"])
+        snp_idx = int(w["snp_index"])
+        ref_b = str(w["ref_base"])
+        alt_b = str(w["alt_base"])
+        label = str(w["label"])
+
+    nucs = [n.strip() for n in args.nucleases.split(",") if n.strip()] if args.nucleases else None
+    rep = design_allele_specific_guides_for_variant(
+        reference_dna_window=ref_dna,
+        snp_index=snp_idx,
+        ref_base=ref_b,
+        alt_base=alt_b,
+        variant_label=label,
+        nuclease_ids=nucs,
+        max_candidates=args.top,
+    )
+
+    console.print(Panel.fit(f"[bold cyan]Allele-Specific SNP Guide Designer[/bold cyan]\n{rep.summary}", border_style="cyan"))
+    table = Table(title=f"Top Mutant-Selective Guides ({rep.variant_label})", border_style="green")
+    table.add_column("Rank", justify="right")
+    table.add_column("Nuclease", style="magenta")
+    table.add_column("Guide Spacer", style="bold cyan")
+    table.add_column("PAM")
+    table.add_column("Mechanism")
+    table.add_column("Mut%", justify="right")
+    table.add_column("WT%", justify="right")
+    table.add_column("Selectivity", justify="right", style="bold green")
+    for c in rep.candidates:
+        table.add_row(
+            str(c.rank),
+            c.nuclease_name,
+            c.guide_seq,
+            c.pam,
+            c.mechanism,
+            f"{c.mutant_cut_pct}%",
+            f"{c.wildtype_cut_pct}%",
+            f"{c.allele_selectivity_ratio}x",
+        )
+    console.print(table)
+
+    if args.output:
+        parent = os.path.dirname(args.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(args.output, "w", encoding="utf-8") as fh:
+            json.dump([c.__dict__ for c in rep.candidates], fh, indent=2)
+        console.print(f"[bold green]Exported allele-specific guides to {args.output}[/bold green]")
+
+
 def cmd_doctor(_args):
     """Prints GeneWeaver environment, backend, dependency, and hardware diagnostics."""
     import platform
@@ -746,6 +895,25 @@ def main():
     p_oligo.add_argument("--no-u6-g", action="store_true", help="Disable automatic U6 5'-G overhang addition")
     p_oligo.add_argument("--output", type=str, default="", help="Optional export file (.csv or .json)")
 
+    # Subcommand: fold-sgrna
+    p_fold = subparsers.add_parser("fold-sgrna", help="Predict sgRNA secondary structure, ΔG & scaffold integrity")
+    p_fold.add_argument("--guide", type=str, default="GAGTCCGAGCAGAAGAAGAA", help="Guide spacer DNA sequence")
+    p_fold.add_argument("--nuclease", type=str, default="sp_cas9", help="Nuclease system ID")
+    p_fold.add_argument("--no-rescues", action="store_true", help="Skip 5'-distal hairpin rescue search")
+    p_fold.add_argument("--output", type=str, default="", help="Optional JSON export path")
+
+    # Subcommand: design-allele-guides
+    p_allele = subparsers.add_parser("design-allele-guides", help="Design mutant-selective guides spanning a patient SNV")
+    p_allele.add_argument("--preset", type=str, default="BRAF_rs113488022_V600E", help="Curated SNP window key")
+    p_allele.add_argument("--dna", type=str, default="", help="Custom wildtype flanking DNA (>=28 nt)")
+    p_allele.add_argument("--snp-index", type=int, default=0, help="0-based SNP index in --dna")
+    p_allele.add_argument("--ref", type=str, default="A", help="Wildtype base")
+    p_allele.add_argument("--alt", type=str, default="T", help="Mutant base")
+    p_allele.add_argument("--label", type=str, default="Custom SNV", help="Variant label")
+    p_allele.add_argument("--nucleases", type=str, default="", help="Comma-separated nuclease IDs")
+    p_allele.add_argument("--top", type=int, default=10, help="Max ranked candidates")
+    p_allele.add_argument("--output", type=str, default="", help="Optional JSON export path")
+
     # Subcommand: doctor
     subparsers.add_parser("doctor", help="Inspect runtime dependencies, CUDA backend & hardware telemetry")
 
@@ -768,6 +936,10 @@ def main():
         cmd_design_hdr(args)
     elif args.command == "design-oligos":
         cmd_design_oligos(args)
+    elif args.command == "fold-sgrna":
+        cmd_fold_sgrna(args)
+    elif args.command == "design-allele-guides":
+        cmd_design_allele_guides(args)
     elif args.command == "doctor":
         cmd_doctor(args)
     else:

@@ -449,6 +449,40 @@ def test_api_cloning_base_recommend_and_nuclease_on_target():
     assert ol_res["rnp_formulation"]["cas_protein_ul"] > 0
 
 
+def test_api_rna_fold_and_allele_guide_design():
+    from geneweaver.api.app import (
+        AlleleGuideDesignRequest,
+        RNAFoldRequest,
+        design_allele_guides_endpoint,
+        list_allele_windows_endpoint,
+        rna_fold_endpoint,
+    )
+
+    fold_res = rna_fold_endpoint(RNAFoldRequest(
+        guide_sequence="GCGCGCGCAAAAGCGCGCGC",
+        nuclease_id="sp_cas9",
+        suggest_rescues=True,
+    ))
+    assert fold_res["spacer_self_delta_g"] <= -8.0
+    assert len(fold_res["dot_bracket_spacer"]) == 20
+    assert len(fold_res["rescue_suggestions"]) >= 1
+
+    windows = list_allele_windows_endpoint()
+    assert "BRAF_rs113488022_V600E" in windows
+    braf = windows["BRAF_rs113488022_V600E"]
+    al_res = design_allele_guides_endpoint(AlleleGuideDesignRequest(
+        reference_dna_window=braf["ref_dna"],
+        snp_index=braf["snp_index"],
+        ref_base=braf["ref_base"],
+        alt_base=braf["alt_base"],
+        variant_label=braf["label"],
+        nuclease_ids=["sp_cas9", "hifi_cas9", "spry_cas9"],
+        max_candidates=8,
+    ))
+    assert al_res["total_candidates_evaluated"] >= 3
+    assert len(al_res["candidates"]) >= 1
+
+
 
 
 

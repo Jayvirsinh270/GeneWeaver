@@ -13,6 +13,7 @@ Evaluates:
 from dataclasses import dataclass
 from typing import Dict, List
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
+from geneweaver.parser.bit_encoder import get_reverse_complement
 
 
 @dataclass
@@ -147,12 +148,11 @@ def evaluate_on_target_efficiency(
             penalties.append(f"Homopolymer run of '{base*4}': Prone to synthesis and slippage errors.")
 
     # 5. Self-complementarity / Hairpin propensity (simple palindrome check)
-    comp_map = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C'}
     # Check 4-mer terminal complementarity with internal region
     stem_found = False
     for i in range(len(seq) - 4):
         motif = seq[i:i+4]
-        rev_comp = "".join(comp_map.get(b, 'N') for b in reversed(motif))
+        rev_comp = get_reverse_complement(motif)
         if rev_comp in seq[i+5:]:
             stem_found = True
             break

@@ -23,7 +23,7 @@ from geneweaver.biology.multiplex import (
     analyze_multiplex_panel,
     get_multiplex_clinical_cocktails,
 )
-from geneweaver.biology.nucleases import get_supported_nucleases
+from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
 from geneweaver.web.gel_visualizer import build_virtual_gel_plot
 from geneweaver.web.styles import get_plotly_theme, render_banner, render_simple_guide
 
@@ -95,16 +95,31 @@ def render_dual_epigenetic_workspace(is_light: bool, is_simple: bool = False) ->
         st.caption(f"Active Model: **{st.session_state.dual_label}**")
         st.markdown("---")
 
+        active_nuc_id = st.session_state.get("active_nuclease", "sp_cas9")
+        nucs_map = get_supported_nucleases()
+        active_nuc = nucs_map.get(active_nuc_id, nucs_map["sp_cas9"])
+        req_len = active_nuc.guide_length_nt
+
         g_col1, g_col2 = st.columns(2)
         with g_col1:
             st.markdown("#### 🅰️ 5' Upstream Guide A")
-            dg_a = st.text_input("Guide A Spacer (20 nt)", value=st.session_state.dual_g_a, max_chars=20, key="dg_input_a").upper().strip()
+            dg_a = st.text_input(
+                f"Guide A Spacer ({req_len} nt)",
+                value=normalize_guide_for_nuclease(st.session_state.dual_g_a, active_nuc_id),
+                max_chars=req_len,
+                key="dg_input_a",
+            ).upper().strip()
             c_pos_a = st.number_input("Cut Position A (bp)", min_value=1, value=int(st.session_state.dual_cut_a), key="dg_pos_a")
             st_a = st.selectbox("Guide A Strand", ["(+)", "(-)"], index=0 if st.session_state.dual_strand_a == "(+)" else 1, key="dg_strand_a")
 
         with g_col2:
             st.markdown("#### 🅱️ 3' Downstream Guide B")
-            dg_b = st.text_input("Guide B Spacer (20 nt)", value=st.session_state.dual_g_b, max_chars=20, key="dg_input_b").upper().strip()
+            dg_b = st.text_input(
+                f"Guide B Spacer ({req_len} nt)",
+                value=normalize_guide_for_nuclease(st.session_state.dual_g_b, active_nuc_id),
+                max_chars=req_len,
+                key="dg_input_b",
+            ).upper().strip()
             c_pos_b = st.number_input("Cut Position B (bp)", min_value=1, value=int(st.session_state.dual_cut_b), key="dg_pos_b")
             st_b = st.selectbox("Guide B Strand", ["(+)", "(-)"], index=1 if st.session_state.dual_strand_b == "(-)" else 0, key="dg_strand_b")
 
@@ -118,10 +133,10 @@ def render_dual_epigenetic_workspace(is_light: bool, is_simple: bool = False) ->
             )
             is_nick = "Nickase" in nuc_mode
 
-        if len(dg_a) == 20 and len(dg_b) == 20:
+        if len(dg_a) == req_len and len(dg_b) == req_len:
             exc_res = simulate_dual_guide_excision(
-                guide_a_seq=dg_a,
-                guide_b_seq=dg_b,
+                guide_a_seq=dg_a[:20],
+                guide_b_seq=dg_b[:20],
                 cut_pos_a=int(c_pos_a),
                 cut_pos_b=int(c_pos_b),
                 is_nickase_mode=is_nick,
@@ -168,7 +183,7 @@ def render_dual_epigenetic_workspace(is_light: bool, is_simple: bool = False) ->
             for w in exc_res.biophysical_warnings:
                 st.warning(f"⚠️ {w}")
         else:
-            st.warning("Please ensure both Guide A and Guide B spacers are exactly 20 nucleotides.")
+            st.warning(f"Please ensure both Guide A and Guide B spacers are exactly {req_len} nucleotides ({active_nuc.name}).")
 
     # ---------------- SUBTAB 2: EPIGENETIC MODULATION ----------------
     with sub_epi:
@@ -225,7 +240,12 @@ def render_dual_epigenetic_workspace(is_light: bool, is_simple: bool = False) ->
         with ep_c1:
             epi_gene = st.text_input("Target Gene Symbol", value=active_epi["gene"], max_chars=12, key="epi_gene_in").upper().strip()
         with ep_c2:
-            epi_guide = st.text_input("Candidate Spacer (20 nt)", value=active_epi["guide_seq"], max_chars=20, key="epi_guide_in").upper().strip()
+            epi_guide = st.text_input(
+                f"Candidate Spacer ({req_len} nt)",
+                value=normalize_guide_for_nuclease(active_epi["guide_seq"], active_nuc_id),
+                max_chars=req_len,
+                key="epi_guide_in",
+            ).upper().strip()
         with ep_c3:
             effector_options = list(EFFECTOR_PROFILES.keys())
             eff_idx = effector_options.index(active_epi["effector"]) if active_epi["effector"] in effector_options else 0
@@ -247,10 +267,10 @@ def render_dual_epigenetic_workspace(is_light: bool, is_simple: bool = False) ->
                 key="epi_dist_input",
             )
 
-        if len(epi_guide) == 20:
+        if len(epi_guide) == req_len:
             epi_res = simulate_epigenetic_modulation(
                 gene_symbol=epi_gene,
-                guide_seq=epi_guide,
+                guide_seq=epi_guide[:20],
                 distance_to_tss_bp=int(dist_tss),
                 effector_key=selected_eff,
                 guide_efficiency_score=88.0,

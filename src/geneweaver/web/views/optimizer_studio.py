@@ -14,6 +14,7 @@ from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guid
 from geneweaver.biology.on_target import evaluate_on_target_efficiency
 from geneweaver.biology.optimizer import repair_and_optimize_guide
 from geneweaver.biology.presets import calculate_gc_content, estimate_melting_temp
+from geneweaver.biology.rna_folding import predict_sgrna_folding
 from geneweaver.web.styles import get_plotly_theme, render_simple_guide
 
 
@@ -257,6 +258,7 @@ def render_optimizer_workspace(
                     )
 
             sc_eval = evaluate_on_target_efficiency(scratch_seq, raw_pam, nuclease_id=nuclease_id)
+            sc_fold = predict_sgrna_folding(scratch_seq, nuclease_id=nuclease_id, suggest_rescues=False)
             sc_gc = calculate_gc_content(scratch_seq)
             sc_tm = estimate_melting_temp(scratch_seq)
 
@@ -279,7 +281,7 @@ def render_optimizer_workspace(
             st.markdown(f"<div class='seq-card'>{tiles_html}</div>", unsafe_allow_html=True)
             st.caption(f"Indigo tiles ({s_start}–{s_end}): Intolerant Seed Core · Emerald #{anchor_pos}: PAM-proximal anchor · Purple: PAM lock")
 
-            m1, m2, m3, m4 = st.columns(4)
+            m1, m2, m3, m4, m5 = st.columns(5)
             with m1:
                 st.metric("🎯 Cutting Power" if is_simple else "🎯 On-Target Cleavage", f"{sc_eval.score}/100", delta=sc_eval.tier)
             with m2:
@@ -289,6 +291,12 @@ def render_optimizer_workspace(
             with m4:
                 seed_gc = calculate_gc_content(scratch_seq[max(0, s_start - 1):s_end])
                 st.metric("🔒 Core Grip Balance" if is_simple else "🔒 Seed GC Density", f"{seed_gc}%", delta="Lock Zone" if is_simple else "R-loop Anchor")
+            with m5:
+                st.metric(
+                    "🧶 Shape Score" if is_simple else "🧶 RNA Fold Score",
+                    f"{sc_fold.structural_integrity_score}/100",
+                    delta=f"ΔG {sc_fold.spacer_self_delta_g:+.1f} | {sc_fold.seed_accessibility_pct}% open",
+                )
 
             if sc_eval.bonuses:
                 st.success("✅ " + " | ".join(sc_eval.bonuses))
@@ -326,6 +334,8 @@ def render_optimizer_workspace(
         if len(guide_a) == duel_len and len(guide_b) == duel_len:
             ot_a = evaluate_on_target_efficiency(guide_a, raw_pam, nuclease_id=nuclease_id)
             ot_b = evaluate_on_target_efficiency(guide_b, raw_pam, nuclease_id=nuclease_id)
+            fold_a = predict_sgrna_folding(guide_a, nuclease_id=nuclease_id, suggest_rescues=False)
+            fold_b = predict_sgrna_folding(guide_b, nuclease_id=nuclease_id, suggest_rescues=False)
 
             d_c1, d_c2 = st.columns(2)
             with d_c1:
@@ -334,9 +344,11 @@ def render_optimizer_workspace(
                     <div class="glass-card" style="border-left: 4px solid var(--primary-indigo);">
                         <h4>🅰️ Guide A: <code>{guide_a}</code></h4>
                         <p>
-                            <strong>On-Target Efficiency:</strong> {ot_a.score}/100 ({ot_a.tier})<br/>
+                            <strong>On-Target Efficiency:</strong> {ot_a.score}/100 ({ot_a.tier}) ·
+                            <strong>RNA Fold:</strong> {fold_a.structural_integrity_score}/100 ({fold_a.spacer_self_delta_g:+.1f} kcal/mol)<br/>
                             <strong>GC Content:</strong> <code>{ot_a.gc_content_pct}%</code> ·
-                            <strong>Melting Temp:</strong> <code>{ot_a.melting_temp_c}°C</code><br/>
+                            <strong>Melting Temp:</strong> <code>{ot_a.melting_temp_c}°C</code> ·
+                            <strong>Seed Access:</strong> <code>{fold_a.seed_accessibility_pct}%</code><br/>
                             <strong>Verdict:</strong> {ot_a.summary}
                         </p>
                     </div>
@@ -352,9 +364,11 @@ def render_optimizer_workspace(
                     <div class="glass-card" style="border-left: 4px solid var(--accent-amber);">
                         <h4>🅱️ Guide B: <code>{guide_b}</code></h4>
                         <p>
-                            <strong>On-Target Efficiency:</strong> {ot_b.score}/100 ({ot_b.tier})<br/>
+                            <strong>On-Target Efficiency:</strong> {ot_b.score}/100 ({ot_b.tier}) ·
+                            <strong>RNA Fold:</strong> {fold_b.structural_integrity_score}/100 ({fold_b.spacer_self_delta_g:+.1f} kcal/mol)<br/>
                             <strong>GC Content:</strong> <code>{ot_b.gc_content_pct}%</code> ·
-                            <strong>Melting Temp:</strong> <code>{ot_b.melting_temp_c}°C</code><br/>
+                            <strong>Melting Temp:</strong> <code>{ot_b.melting_temp_c}°C</code> ·
+                            <strong>Seed Access:</strong> <code>{fold_b.seed_accessibility_pct}%</code><br/>
                             <strong>Verdict:</strong> {ot_b.summary}
                         </p>
                     </div>
@@ -365,9 +379,9 @@ def render_optimizer_workspace(
                     st.caption(f"⚠️ {p}")
 
             duel_df = pd.DataFrame({
-                "Metric": ["On-Target Efficiency", "GC Balance", "Hybridization Tm"],
-                "Guide A": [ot_a.score, ot_a.gc_content_pct, ot_a.melting_temp_c],
-                "Guide B": [ot_b.score, ot_b.gc_content_pct, ot_b.melting_temp_c],
+                "Metric": ["On-Target Efficiency", "RNA Fold Score", "Seed Accessibility", "GC Balance", "Hybridization Tm"],
+                "Guide A": [ot_a.score, fold_a.structural_integrity_score, fold_a.seed_accessibility_pct, ot_a.gc_content_pct, ot_a.melting_temp_c],
+                "Guide B": [ot_b.score, fold_b.structural_integrity_score, fold_b.seed_accessibility_pct, ot_b.gc_content_pct, ot_b.melting_temp_c],
             })
             fig_duel = go.Figure(data=[
                 go.Bar(name="Guide A", x=duel_df["Metric"], y=duel_df["Guide A"], marker_color="#4F46E5"),

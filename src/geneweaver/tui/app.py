@@ -58,6 +58,7 @@ class AlignmentVisualizer(Static):
     pam_motif = reactive("NGG")
     seed_start = reactive(11)
     seed_end = reactive(20)
+    dot_bracket = reactive("")
     selected_hit: reactive[Optional[OffTargetHit]] = reactive(None)
 
     def render(self) -> Panel:
@@ -116,6 +117,11 @@ class AlignmentVisualizer(Static):
 
         combined = Text()
         combined.append(t_text)
+        if self.dot_bracket and len(self.dot_bracket) == g_len:
+            fold_t = Text("\nRNA Fold (5'-3'):", style="dim")
+            for ch in self.dot_bracket:
+                fold_t.append(f" {ch}", style="bold yellow" if ch in "()" else "dim")
+            combined.append(fold_t)
         combined.append("\n")
         combined.append(m_text)
         combined.append("\n")
@@ -138,6 +144,7 @@ class GeneWeaverApp(App):
         ("p", "cycle_preset", "Cycle Preset"),
         ("r", "run_scan", "Scan FASTA"),
         ("e", "export_csv", "Export CSV"),
+        ("x", "export_bed", "Export BED"),
     ]
 
     CSS = """
@@ -158,7 +165,7 @@ class GeneWeaverApp(App):
         padding: 0 1;
     }
     #progress_container {
-        height: 4;
+        height: 5;
         border: solid #30363D;
         background: #161B22;
         padding: 0 1;
@@ -201,6 +208,7 @@ class GeneWeaverApp(App):
         export_path: str = "geneweaver_export.csv",
         fasta_path: str = "data/benchmark_1000000_bp.fa",
         nuclease_id: str = "sp_cas9",
+        include_bulges: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -209,6 +217,7 @@ class GeneWeaverApp(App):
         self.export_path = export_path
         self.fasta_path = fasta_path
         self.nuclease_id = nuclease_id
+        self.include_bulges = include_bulges
         self.monitor = HardwareMonitor(device_ids=[0, 1])
         self.candidates: List[OffTargetHit] = []
         self.visible_candidates: List[OffTargetHit] = []
@@ -221,6 +230,7 @@ class GeneWeaverApp(App):
 
         with Vertical(id="progress_container"):
             yield Label("[bold white]Whole-Genome Alignment Progress[/bold white]", id="progress_label")
+            yield Label("", id="guide_telemetry_bar")
             yield ProgressBar(total=100, show_eta=True, id="main_progress")
 
         with Vertical(id="table_container"):
@@ -248,8 +258,31 @@ class GeneWeaverApp(App):
         inspector = self.query_one(AlignmentVisualizer)
         inspector.target_guide = self.target_guide
         inspector.pam_motif = self.pam_motif
+        self._refresh_guide_telemetry()
 
         self.run_worker(self._telemetry_worker, thread=True)
+
+    def _refresh_guide_telemetry(self) -> None:
+        """Updates the biophysical guide strip and AlignmentVisualizer fold overlay."""
+        try:
+            from geneweaver.biology.on_target import evaluate_on_target_efficiency
+            from geneweaver.biology.rna_folding import predict_sgrna_folding
+
+            ot = evaluate_on_target_efficiency(self.target_guide, self.pam_motif, nuclease_id=self.nuclease_id)
+            fold = predict_sgrna_folding(self.target_guide, nuclease_id=self.nuclease_id, suggest_rescues=False)
+            bar = self.query_one("#guide_telemetry_bar", Label)
+            fold_color = "green" if fold.structural_integrity_score >= 78 else ("yellow" if fold.structural_integrity_score >= 52 else "red")
+            bar.update(
+                f"[dim]Guide:[/dim] [bold cyan]{self.target_guide}[/bold cyan] ([magenta]{self.pam_motif}[/magenta]) · "
+                f"Doench: [bold green]{ot.score}/100[/bold green] · GC: [bold]{ot.gc_content_pct}%[/bold] · "
+                f"Tm: [bold]{ot.melting_temp_c}°C[/bold] · "
+                f"RNA Fold: [{fold_color}]{fold.structural_integrity_score}/100 ({fold.spacer_self_delta_g:+.1f} kcal/mol)[/{fold_color}] · "
+                f"Seed Access: [bold]{fold.seed_accessibility_pct}%[/bold]"
+            )
+            inspector = self.query_one(AlignmentVisualizer)
+            inspector.dot_bracket = fold.dot_bracket_spacer
+        except Exception:
+            pass
 
     def filtered_candidates(self) -> List[OffTargetHit]:
         """Returns candidates matching the active risk filter and sort order."""
@@ -376,6 +409,7 @@ class GeneWeaverApp(App):
         except Exception:
             pass
         self._apply_filter_and_refresh_table()
+        self._refresh_guide_telemetry()
 
     def action_cycle_preset(self) -> None:
         """Cycles through clinical CRISPR target presets and updates the active guide/PAM."""
@@ -394,6 +428,7 @@ class GeneWeaverApp(App):
         except Exception:
             pass
         self._apply_filter_and_refresh_table()
+        self._refresh_guide_telemetry()
 
     def action_run_scan(self) -> None:
         """Executes a live scan against the configured FASTA path."""
@@ -432,7 +467,26 @@ class GeneWeaverApp(App):
         if self.is_paused:
             label.update("[bold yellow]Whole-Genome Alignment [PAUSED][/bold yellow]")
         else:
-            label.update("[bold white]Whole-Genome Alignment Progress [RUNNING][/bold white]")
+            self._apply_filter_and_refresh_table()
+
+    def export_candidates_bed(self, output_path: Optional[str] = None) -> str:
+        """Writes current candidate hits to UCSC BED format and returns the written file path."""
+        base = os.path.splitext(output_path or self.export_path)[0] + ".bed"
+        with open(base, "w", encoding="utf-8") as fh:
+            fh.write(f"#track name=GeneWeaver_OffTargets description='CRISPR Hits for {self.target_guide}' useScore=1\n")
+            for h in self.candidates:
+                end = h.global_pos + len(h.sequence)
+                score_int = int(round(h.hsu_score * 1000))
+                strand_char = "-" if "-" in h.strand else "+"
+                fh.write(f"{h.chrom_name}\t{h.global_pos}\t{end}\t{h.risk_tier}_M{h.mismatches}\t{score_int}\t{strand_char}\n")
+        return base
+
+    def action_export_bed(self) -> None:
+        written = self.export_candidates_bed()
+        self.notify(
+            f"Exported {len(self.candidates)} candidate off-target hit(s) to '{written}'!",
+            title="UCSC BED Exported",
+        )
 
     def export_candidates_csv(self, output_path: Optional[str] = None) -> str:
         """Writes current candidate hits to CSV and returns the written file path."""

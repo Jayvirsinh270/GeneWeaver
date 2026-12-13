@@ -21,9 +21,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from geneweaver.baseline.cpu_aligner import IUPAC_MAP, matches_pam
+from geneweaver.biology.hsu_zhang import calculate_hsu_zhang_score
+from geneweaver.biology.nucleases import apply_nuclease_fidelity, get_supported_nucleases
+from geneweaver.biology.on_target import evaluate_on_target_efficiency
+from geneweaver.parser.bit_encoder import get_reverse_complement
 
 
 class VariantConsequence(str, Enum):
@@ -153,29 +157,74 @@ def parse_vcf_lines(vcf_text: str) -> List[GenomicVariant]:
     return variants
 
 
+def _position_retention_weight(
+    pos_in_guide: int,
+    guide_len: int,
+    pam_orientation: str = "3_PRIME",
+    seed_range: Tuple[int, int] = (11, 20),
+) -> Tuple[float, bool]:
+    """
+    Maps a 1-indexed guide position onto biophysical mismatch retention (0.01 - 0.95)
+    for both 3' PAM (SpCas9/SaCas9) and 5' PAM (Cas12a/CasMINI) architectures.
+    Returns `(retention_weight, is_seed_impacted)`.
+    """
+    is_5prime = pam_orientation.upper() == "5_PRIME"
+    s_start, s_end = seed_range
+    is_seed = s_start <= pos_in_guide <= s_end
+
+    if is_5prime:
+        # 5' PAM nucleases (Cas12a / CasMINI): pos 1 is PAM-proximal seed; pos N is PAM-distal
+        # Mirror onto 20-nt scale so pos 1 -> 20 (core seed) and pos N -> 1 (distal)
+        mapped = max(1, min(20, 21 - round(((pos_in_guide - 1) / max(1, guide_len - 1)) * 19 + 1)))
+        retention = SEED_POSITION_WEIGHTS.get(mapped, 0.5)
+        is_seed = is_seed or (pos_in_guide <= 8)
+        return retention, is_seed
+
+    # 3' PAM nucleases (SpCas9 20nt, SaCas9 21nt): align 3' PAM-proximal end to pos 20
+    offset_from_3p = guide_len - pos_in_guide
+    mapped = max(1, min(20, 20 - offset_from_3p))
+    retention = SEED_POSITION_WEIGHTS.get(mapped, 0.5)
+    is_seed = is_seed or (mapped >= 13)
+    return retention, is_seed
+
+
 def analyze_variant_crispr_impact(
     guide_seq: str,
     pam_motif: str,
     variant: GenomicVariant,
     target_locus_start: int = 1000,
-    guide_is_forward: bool = True
+    guide_is_forward: bool = True,
+    nuclease_id: str = "sp_cas9",
 ) -> VariantImpactReport:
     """
-    Evaluates the biophysical impact of a patient SNP on CRISPR Cas9 binding and cleavage.
+    Evaluates the biophysical impact of a patient SNP on CRISPR cleavage across
+    3' PAM (SpCas9, HiFi, SpRY, SaCas9) and 5' PAM (Cas12a, CasMINI) nucleases.
 
     Coordinates:
-    - If guide_is_forward:
-      Protospacer spans [target_locus_start, target_locus_start + 19] (20 nt, 1-indexed).
-      PAM spans [target_locus_start + 20, target_locus_start + 22] (3 nt).
+    - 3_PRIME PAM: Protospacer spans [target_locus_start, target_locus_start + L - 1],
+      PAM spans [target_locus_start + L, target_locus_start + L + P - 1].
+    - 5_PRIME PAM: PAM spans [target_locus_start, target_locus_start + P - 1],
+      Protospacer spans [target_locus_start + P, target_locus_start + P + L - 1].
     """
+    nucs = get_supported_nucleases()
+    nuc = nucs.get(nuclease_id, nucs["sp_cas9"])
     guide_len = len(guide_seq)
     pam_len = len(pam_motif)
     var_pos = variant.pos
+    is_5prime = nuc.pam_orientation.upper() == "5_PRIME"
 
-    proto_start = target_locus_start
-    proto_end = target_locus_start + guide_len - 1
-    pam_start = proto_end + 1
-    pam_end = pam_start + pam_len - 1
+    if is_5prime:
+        pam_start = target_locus_start
+        pam_end = pam_start + pam_len - 1
+        proto_start = pam_end + 1
+        proto_end = proto_start + guide_len - 1
+        window_end = proto_end
+    else:
+        proto_start = target_locus_start
+        proto_end = target_locus_start + guide_len - 1
+        pam_start = proto_end + 1
+        pam_end = pam_start + pam_len - 1
+        window_end = pam_end
 
     # Check if variant falls inside PAM
     if pam_start <= var_pos <= pam_end:
@@ -200,7 +249,6 @@ def analyze_variant_crispr_impact(
         alt_pam_valid = matches_pam(alt_pam_str, pam_u)
 
         if ref_pam_valid and not alt_pam_valid:
-            # PAM Destroyed!
             return VariantImpactReport(
                 variant=variant,
                 guide_seq=guide_seq,
@@ -212,11 +260,10 @@ def analyze_variant_crispr_impact(
                 is_pam_impacted=True,
                 is_seed_impacted=False,
                 position_in_guide=None,
-                description=f"Patient variant {variant.variant_id} ({variant.ref}->{variant.alt}) eliminates PAM: '{ref_pam_str}' mutated to '{alt_pam_str}'.",
-                recommendation="THERAPY INEFFECTIVE: Cas9 fails to recognize destroyed PAM in this patient. Redesign guide."
+                description=f"Patient variant {variant.variant_id} ({variant.ref}->{variant.alt}) eliminates {nuc.name} PAM: '{ref_pam_str}' mutated to '{alt_pam_str}'.",
+                recommendation=f"THERAPY INEFFECTIVE: {nuc.name} fails to recognize destroyed PAM in this patient. Redesign guide."
             )
         elif not ref_pam_valid and alt_pam_valid:
-            # PAM Created (De-novo site)
             return VariantImpactReport(
                 variant=variant,
                 guide_seq=guide_seq,
@@ -228,32 +275,39 @@ def analyze_variant_crispr_impact(
                 is_pam_impacted=True,
                 is_seed_impacted=False,
                 position_in_guide=None,
-                description=f"Patient variant {variant.variant_id} creates de-novo PAM '{alt_pam_str}', opening a non-canonical cutting locus.",
+                description=f"Patient variant {variant.variant_id} creates de-novo {nuc.name} PAM '{alt_pam_str}', opening a non-canonical cutting locus.",
                 recommendation="PATIENT-SPECIFIC OFF-TARGET RISK: Assess off-target cytotoxicity at this new patient locus."
             )
 
     # Check if variant falls inside Protospacer
     if proto_start <= var_pos <= proto_end:
-        # Guide position 1 to 20 (1 is 5' distal, 20 is 3' PAM-adjacent seed)
         pos_in_guide = (var_pos - proto_start) + 1
-        retention = SEED_POSITION_WEIGHTS.get(pos_in_guide, 0.5)
+        retention, is_seed = _position_retention_weight(
+            pos_in_guide=pos_in_guide,
+            guide_len=guide_len,
+            pam_orientation=nuc.pam_orientation,
+            seed_range=nuc.seed_region_range,
+        )
 
         ref_affinity = 92.0
         alt_affinity = round(ref_affinity * retention, 1)
-
-        # Allele selectivity calculation (alt vs ref)
-        # If designing specifically against mutant allele (alt), selectivity = alt / ref
         selectivity = round(alt_affinity / max(ref_affinity, 0.1), 3)
 
-        if pos_in_guide >= 13:
+        if is_seed:
             consequence = VariantConsequence.SEED_DISRUPTED
-            desc = (f"Variant {variant.variant_id} is located in the critical PAM-proximal Seed Region (position {pos_in_guide}/20). "
-                    f"Cleavage affinity is suppressed from {ref_affinity}% to {alt_affinity}%.")
+            desc = (
+                f"Variant {variant.variant_id} is located in the critical PAM-proximal Seed Region "
+                f"(position {pos_in_guide}/{guide_len} for {nuc.name}). "
+                f"Cleavage affinity is suppressed from {ref_affinity}% to {alt_affinity}%."
+            )
             rec = "Significant loss of cleavage efficacy on this allele. Consider repositioning guide."
         else:
             consequence = VariantConsequence.DISTAL_MISMATCH
-            desc = (f"Variant {variant.variant_id} is in the 5' PAM-distal region (position {pos_in_guide}/20). "
-                    f"Cas9 tolerates distal mismatch with moderate cleavage retention ({alt_affinity}%).")
+            desc = (
+                f"Variant {variant.variant_id} is in the PAM-distal region "
+                f"(position {pos_in_guide}/{guide_len} for {nuc.name}). "
+                f"Nuclease tolerates distal mismatch with moderate cleavage retention ({alt_affinity}%)."
+            )
             rec = "Cleavage remains viable on both alleles with minor kinetic delay."
 
         return VariantImpactReport(
@@ -265,7 +319,7 @@ def analyze_variant_crispr_impact(
             alt_affinity_score=alt_affinity,
             allele_selectivity_ratio=selectivity,
             is_pam_impacted=False,
-            is_seed_impacted=(pos_in_guide >= 13),
+            is_seed_impacted=is_seed,
             position_in_guide=pos_in_guide,
             description=desc,
             recommendation=rec
@@ -283,7 +337,7 @@ def analyze_variant_crispr_impact(
         is_pam_impacted=False,
         is_seed_impacted=False,
         position_in_guide=None,
-        description=f"Variant {variant.variant_id} at position {var_pos} is outside guide and PAM locus (target {proto_start}-{pam_end}).",
+        description=f"Variant {variant.variant_id} at position {var_pos} is outside guide and PAM locus (target {target_locus_start}-{window_end}).",
         recommendation="No direct interference with target binding."
     )
 
@@ -292,23 +346,286 @@ def compute_allele_specific_window(
     wildtype_seq: str,
     mutant_seq: str,
     snp_pos_in_window: int = 15,
-    pam_motif: str = "NGG"
+    pam_motif: str = "NGG",
+    nuclease_id: str = "sp_cas9",
 ) -> Dict[str, float]:
     """
-    Calculates the allele-specific discriminatory power when a guide is centered
-    on a pathogenic SNP (e.g. for huntingtin HTT or BRAF V600E).
+    Calculates the allele-specific discriminatory power when a guide targets
+    a pathogenic mutant allele vs. the healthy wildtype allele.
+    Evaluates sequence-level mismatches, On-Target Doench '16 score, and seed weighting.
     """
-    # Mismatch in seed region position 15 confers ~95% drop on non-target allele
-    retention_mismatched = SEED_POSITION_WEIGHTS.get(snp_pos_in_window, 0.05)
-    on_target_cut = 88.5
-    off_target_cut = round(on_target_cut * retention_mismatched, 2)
+    wt = wildtype_seq.upper().strip()
+    mut = mutant_seq.upper().strip()
+    nucs = get_supported_nucleases()
+    nuc = nucs.get(nuclease_id, nucs["sp_cas9"])
+
+    ot_mut = evaluate_on_target_efficiency(mut, pam_motif, nuclease_id=nuc.id)
+    on_target_cut = round(min(97.0, max(72.0, 62.0 + ot_mut.score * 0.35)), 1) if ot_mut.score > 0 else 85.0
+
+    diffs = [i + 1 for i in range(min(len(wt), len(mut))) if wt[i] != mut[i]]
+    if not diffs:
+        return {
+            "on_target_mutant_cut_rate": on_target_cut,
+            "off_target_wildtype_cut_rate": on_target_cut,
+            "allele_selectivity_ratio": 1.0,
+            "is_clinically_selective": False,
+            "mismatch_positions": [],
+            "mutant_on_target_score": ot_mut.score,
+        }
+
+    # Combine retention weights across differing bases (honoring explicit snp_pos_in_window when specified)
+    if len(diffs) == 1 and 1 <= snp_pos_in_window <= len(mut) and wt[snp_pos_in_window - 1] == mut[snp_pos_in_window - 1]:
+        pos_list = [snp_pos_in_window]
+    else:
+        pos_list = diffs
+
+    retention = 1.0
+    for pos in pos_list:
+        w, _ = _position_retention_weight(
+            pos_in_guide=pos,
+            guide_len=len(mut),
+            pam_orientation=nuc.pam_orientation,
+            seed_range=nuc.seed_region_range,
+        )
+        retention *= w
+
+    off_target_cut = round(max(0.5, on_target_cut * retention), 2)
     selectivity_ratio = round(on_target_cut / max(off_target_cut, 0.01), 1)
 
     return {
         "on_target_mutant_cut_rate": on_target_cut,
         "off_target_wildtype_cut_rate": off_target_cut,
         "allele_selectivity_ratio": selectivity_ratio,
-        "is_clinically_selective": selectivity_ratio >= 10.0
+        "is_clinically_selective": selectivity_ratio >= 10.0,
+        "mismatch_positions": diffs,
+        "mutant_on_target_score": ot_mut.score,
+    }
+
+
+@dataclass
+class AlleleSpecificGuideCandidate:
+    """Candidate guide designed to selectively cleave a mutant patient allele over wildtype."""
+    rank: int
+    nuclease_id: str
+    nuclease_name: str
+    guide_seq: str
+    pam: str
+    strand: str
+    mechanism: str                  # 'PAM_CREATED' | 'SEED_SELECTIVE' | 'DISTAL_SELECTIVE'
+    snp_position_in_guide: Optional[int]
+    mutant_cut_pct: float
+    wildtype_cut_pct: float
+    allele_selectivity_ratio: float
+    on_target_score: float
+    composite_allele_score: float
+    rationale: str
+
+
+@dataclass
+class AlleleSpecificDesignReport:
+    """Ranked list of allele-discriminating guides across nucleases for a patient variant."""
+    variant_label: str
+    ref_base: str
+    alt_base: str
+    snp_index_in_window: int
+    total_candidates_evaluated: int
+    candidates: List[AlleleSpecificGuideCandidate]
+    top_candidate: Optional[AlleleSpecificGuideCandidate]
+    summary: str
+
+
+def design_allele_specific_guides_for_variant(
+    reference_dna_window: str,
+    snp_index: int,
+    ref_base: str,
+    alt_base: str,
+    variant_label: str = "Pathogenic SNV",
+    nuclease_ids: Optional[List[str]] = None,
+    max_candidates: int = 12,
+) -> AlleleSpecificDesignReport:
+    """
+    Scans a genomic DNA window spanning a single-nucleotide variant across multiple
+    CRISPR nucleases (+ and - strands) to discover guides that selectively cut the
+    mutant allele while sparing the healthy wildtype allele.
+    """
+    wt_dna = "".join(ch for ch in reference_dna_window.upper().strip() if ch in ("A", "C", "G", "T"))
+    if len(wt_dna) < 28:
+        raise ValueError("Reference DNA window must be at least 28 nucleotides long.")
+    if not (0 <= snp_index < len(wt_dna)):
+        raise ValueError(f"snp_index ({snp_index}) must lie within 0..{len(wt_dna) - 1}.")
+
+    alt_u = alt_base.upper().strip()
+    ref_u = ref_base.upper().strip()
+    if len(alt_u) != 1 or alt_u not in "ACGT":
+        raise ValueError("Allele-specific guide designer currently requires a 1-nt A/C/G/T alt_base.")
+
+    mut_dna = wt_dna[:snp_index] + alt_u + wt_dna[snp_index + 1:]
+    nucs = get_supported_nucleases()
+    selected_nucs = [nucs[nid] for nid in (nuclease_ids or ["sp_cas9", "hifi_cas9", "spry_cas9", "sa_cas9", "cas12a_cpf1"]) if nid in nucs]
+    if not selected_nucs:
+        selected_nucs = [nucs["sp_cas9"]]
+
+    wt_rc = get_reverse_complement(wt_dna)
+    mut_rc = get_reverse_complement(mut_dna)
+    n_len = len(wt_dna)
+    rc_snp_idx = n_len - 1 - snp_index
+
+    raw_candidates: List[AlleleSpecificGuideCandidate] = []
+    seen_keys = set()
+
+    for nuc in selected_nucs:
+        g_len = nuc.guide_length_nt
+        p_len = len(nuc.canonical_pam)
+        w_len = g_len + p_len
+        is_5p = nuc.pam_orientation.upper() == "5_PRIME"
+
+        for strand_lbl, m_seq, w_seq, s_idx in (
+            ("(+)", mut_dna, wt_dna, snp_index),
+            ("(-)", mut_rc, wt_rc, rc_snp_idx),
+        ):
+            for i in range(0, len(m_seq) - w_len + 1):
+                if not (i <= s_idx < i + w_len):
+                    continue
+                m_win = m_seq[i:i + w_len]
+                w_win = w_seq[i:i + w_len]
+                if is_5p:
+                    m_pam, m_guide = m_win[:p_len], m_win[p_len:]
+                    w_pam, w_guide = w_win[:p_len], w_win[p_len:]
+                    pam_span = (i, i + p_len)
+                    proto_start = i + p_len
+                else:
+                    m_guide, m_pam = m_win[:g_len], m_win[g_len:]
+                    w_guide, w_pam = w_win[:g_len], w_win[g_len:]
+                    proto_start = i
+                    pam_span = (i + g_len, i + w_len)
+
+                if not matches_pam(m_pam, nuc.canonical_pam):
+                    continue
+
+                dedup_k = (nuc.id, m_guide, m_pam, strand_lbl)
+                if dedup_k in seen_keys:
+                    continue
+                seen_keys.add(dedup_k)
+
+                ot = evaluate_on_target_efficiency(m_guide, m_pam, nuclease_id=nuc.id)
+                mut_cut = round(min(97.0, max(60.0, 52.0 + ot.score * 0.45)), 1)
+
+                wt_has_pam = matches_pam(w_pam, nuc.canonical_pam)
+                if pam_span[0] <= s_idx < pam_span[1] and not wt_has_pam:
+                    mechanism = "PAM_CREATED"
+                    snp_pos_in_g = None
+                    wt_cut = 1.5
+                    ratio = round(mut_cut / wt_cut, 1)
+                    rationale = (
+                        f"{ref_u}→{alt_u} creates de-novo {nuc.name} PAM '{m_pam}' absent on WT ('{w_pam}')."
+                    )
+                else:
+                    snp_pos_in_g = (s_idx - proto_start) + 1
+                    retention, is_seed = _position_retention_weight(
+                        pos_in_guide=snp_pos_in_g,
+                        guide_len=g_len,
+                        pam_orientation=nuc.pam_orientation,
+                        seed_range=nuc.seed_region_range,
+                    )
+                    # Incorporate Hsu-Zhang + nuclease specificity attenuation on WT mismatch
+                    raw_hsu = calculate_hsu_zhang_score(m_guide, w_guide)
+                    hsu_wt = apply_nuclease_fidelity(
+                        raw_hsu,
+                        mismatches=sum(1 for a, b in zip(m_guide, w_guide) if a != b),
+                        nuclease_id=nuc.id,
+                    )
+                    eff_ret = min(retention, hsu_wt) if nuc.high_fidelity else (retention * 0.65 + hsu_wt * 0.35)
+                    wt_cut = round(max(0.8, mut_cut * eff_ret), 1)
+                    ratio = round(mut_cut / max(wt_cut, 0.1), 1)
+                    mechanism = "SEED_SELECTIVE" if is_seed else "DISTAL_SELECTIVE"
+                    rationale = (
+                        f"SNP lands at spacer pos {snp_pos_in_g}/{g_len} "
+                        f"({'Seed Core' if is_seed else 'Distal'}); WT retention {round(eff_ret * 100, 1)}%."
+                    )
+
+                sel_pts = (
+                    min(80.0, 58.0 + ratio * 0.35)
+                    if ratio >= 10.0
+                    else min(58.0, max(0.0, (ratio - 1.0) * 6.5))
+                )
+                comp_score = round(min(100.0, sel_pts + ot.score * 0.25), 1)
+                raw_candidates.append(
+                    AlleleSpecificGuideCandidate(
+                        rank=0,
+                        nuclease_id=nuc.id,
+                        nuclease_name=nuc.name,
+                        guide_seq=m_guide,
+                        pam=m_pam,
+                        strand=strand_lbl,
+                        mechanism=mechanism,
+                        snp_position_in_guide=snp_pos_in_g,
+                        mutant_cut_pct=mut_cut,
+                        wildtype_cut_pct=wt_cut,
+                        allele_selectivity_ratio=ratio,
+                        on_target_score=ot.score,
+                        composite_allele_score=comp_score,
+                        rationale=rationale,
+                    )
+                )
+
+    raw_candidates.sort(key=lambda c: (c.composite_allele_score, c.allele_selectivity_ratio, c.on_target_score), reverse=True)
+    top_list = raw_candidates[:max_candidates]
+    for idx, cand in enumerate(top_list):
+        cand.rank = idx + 1
+
+    top = top_list[0] if top_list else None
+    summary = (
+        f"Evaluated {len(raw_candidates)} PAM-anchored guides across {len(selected_nucs)} nuclease(s) for {variant_label}. "
+        + (
+            f"Top lead {top.guide_seq} ({top.nuclease_name}, {top.mechanism}) achieves {top.allele_selectivity_ratio}x mutant selectivity."
+            if top
+            else "No allele-selective PAM windows intersected this variant."
+        )
+    )
+
+    return AlleleSpecificDesignReport(
+        variant_label=variant_label,
+        ref_base=ref_u,
+        alt_base=alt_u,
+        snp_index_in_window=snp_index,
+        total_candidates_evaluated=len(raw_candidates),
+        candidates=top_list,
+        top_candidate=top,
+        summary=summary,
+    )
+
+
+def get_allele_specific_snp_windows() -> Dict[str, Dict]:
+    """Returns flanking reference genomic DNA windows for allele-specific SNP guide design."""
+    return {
+        "BRAF_rs113488022_V600E": {
+            "label": "BRAF V600E (c.1799T>A, Melanoma)",
+            "ref_dna": "ATGAAGACCTCACAGTAAAAATAGGTGATTTTGGTCTAGCTACAGTGAAATCTCGATGGAGTGGGTCCCATCAGTTTGAAC",
+            "snp_index": 44,  # 'T' -> 'A' (GTG -> GAG)
+            "ref_base": "T",
+            "alt_base": "A",
+        },
+        "HBB_rs334_SickleCell": {
+            "label": "HBB E6V (c.20A>T, Sickle Cell)",
+            "ref_dna": "GTGCATCTGACTCCTGAGGAGAAGTCTGCCGTTACTGCCCTGTGGGGCAAGGTGAACGTGGATGAAGTTGGTGGTGAGGCC",
+            "snp_index": 18,  # 'A' -> 'T' (GAG -> GTG)
+            "ref_base": "A",
+            "alt_base": "T",
+        },
+        "KRAS_G12D": {
+            "label": "KRAS G12D (c.35G>A, Pancreatic/Lung)",
+            "ref_dna": "ATGACTGAATATAAACTTGTGGTAGTTGGAGCTGGTGGCGTAGGCAAGAGTGCCTTGACGATACAGCTAATTCAGAATCAT",
+            "snp_index": 34,  # 'G' -> 'A' (GGT -> GAT)
+            "ref_base": "G",
+            "alt_base": "A",
+        },
+        "EGFR_rs121434568_T790M": {
+            "label": "EGFR T790M (c.2369C>T, TKI Resistance)",
+            "ref_dna": "CCACCGTGCAGCTCATCACGCAGCTCATGCCCTTCGGCTGCCTCCTGGACTATGTCCGGGAACACAAAGACAATATTGGCT",
+            "snp_index": 18,  # 'C' -> 'T' (ACG -> ATG)
+            "ref_base": "C",
+            "alt_base": "T",
+        },
     }
 
 
@@ -317,7 +634,8 @@ def audit_patient_variants(
     pam_motif: str,
     variants: List[GenomicVariant],
     patient_id: str = "PATIENT-001",
-    target_locus_start: int = 1000
+    target_locus_start: int = 1000,
+    nuclease_id: str = "sp_cas9",
 ) -> PersonalizedAuditDossier:
     """
     Audits a list of patient-specific variants against a CRISPR candidate guide.
@@ -333,7 +651,8 @@ def audit_patient_variants(
             guide_seq=guide_seq,
             pam_motif=pam_motif,
             variant=var,
-            target_locus_start=target_locus_start
+            target_locus_start=target_locus_start,
+            nuclease_id=nuclease_id,
         )
         if rep.consequence != VariantConsequence.NEUTRAL:
             impacted.append(rep)

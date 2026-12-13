@@ -17,6 +17,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from geneweaver import __version__
 from geneweaver.biology.cloning_designer import design_cloning_oligos
 from geneweaver.biology.primer import design_validation_primers
+from geneweaver.biology.rna_folding import predict_sgrna_folding
 
 
 def _esc(value: Any) -> str:
@@ -280,6 +281,24 @@ def generate_clinical_pdf_dossier(metrics: Dict[str, Any], df_hits: pd.DataFrame
                 Paragraph(_esc(oligo.antisense_oligo_5to3), code_style),
                 Paragraph("<b>Cloning QC:</b>", body_style),
                 Paragraph("CLEAN" if oligo.cloning_compatible else "CHECK WARNINGS", body_style),
+            ])
+        except ValueError:
+            pass
+
+        try:
+            fold_rep = predict_sgrna_folding(raw_guide, nuclease_id=nuc_id, suggest_rescues=False)
+            wet_rows.append([
+                Paragraph("<b>RNA Fold &amp; ΔG:</b>", body_style),
+                Paragraph(
+                    f"{fold_rep.structural_integrity_score}/100 ({_esc(fold_rep.folding_tier)}, "
+                    f"{fold_rep.spacer_self_delta_g:+.2f} kcal/mol)",
+                    body_style,
+                ),
+                Paragraph("<b>Seed Access / Dot-Bracket:</b>", body_style),
+                Paragraph(
+                    f"{fold_rep.seed_accessibility_pct}% open &middot; {_esc(fold_rep.dot_bracket_spacer)}",
+                    code_style,
+                ),
             ])
         except ValueError:
             pass

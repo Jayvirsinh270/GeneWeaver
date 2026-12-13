@@ -66,11 +66,14 @@ from geneweaver.biology.dual_guide import (
 )
 from geneweaver.biology.variant_analyzer import (
     GenomicVariant,
-    parse_vcf_lines,
-    compute_allele_specific_window,
     audit_patient_variants,
+    compute_allele_specific_window,
+    design_allele_specific_guides_for_variant,
+    get_allele_specific_snp_windows,
     get_clinvar_benchmark_variants,
+    parse_vcf_lines,
 )
+from geneweaver.biology.rna_folding import predict_sgrna_folding
 from geneweaver.biology.epigenetic import (
     EFFECTOR_PROFILES,
     simulate_epigenetic_modulation,
@@ -231,11 +234,12 @@ class VariantAuditItem(BaseModel):
 
 
 class VariantAuditRequest(BaseModel):
-    guide_sequence: str = Field(..., description="Target guide spacer (20 nt)", examples=["CTAACAGGCAGACTTCTCCA"])
+    guide_sequence: str = Field(..., description="Target guide spacer matching nuclease length", examples=["CTAACAGGCAGACTTCTCCA"])
     pam_motif: str = Field("AGG", description="PAM motif", examples=["AGG"])
     variants: List[VariantAuditItem] = Field(..., description="List of patient genomic variants")
     patient_id: str = Field("PATIENT-001", examples=["PATIENT-001"])
     target_locus_start: int = Field(5226982, description="Target locus 1-indexed start position")
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system ID")
 
 
 class VcfParseRequest(BaseModel):
@@ -245,8 +249,25 @@ class VcfParseRequest(BaseModel):
 class AlleleSelectivityRequest(BaseModel):
     wildtype_seq: str = Field(..., examples=["GTCCTGCAGGCTCCACGGGT"])
     mutant_seq: str = Field(..., examples=["GTCCTGCAGGTTCCACGGGT"])
-    snp_pos_in_window: int = Field(15, ge=1, le=20, examples=[15])
+    snp_pos_in_window: int = Field(15, ge=1, le=24, examples=[15])
     pam_motif: str = Field("NGG", examples=["NGG"])
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease system ID")
+
+
+class AlleleGuideDesignRequest(BaseModel):
+    reference_dna_window: str = Field(..., min_length=28, description="Wildtype flanking DNA window spanning the SNP")
+    snp_index: int = Field(..., ge=0, description="0-based index of the SNP within reference_dna_window")
+    ref_base: str = Field(..., min_length=1, max_length=1, description="Wildtype reference base (A/C/G/T)")
+    alt_base: str = Field(..., min_length=1, max_length=1, description="Patient mutant allele base (A/C/G/T)")
+    variant_label: str = Field("Pathogenic SNV", description="Clinical variant identifier or label")
+    nuclease_ids: Optional[List[str]] = Field(None, description="Optional list of nuclease IDs to screen")
+    max_candidates: int = Field(12, ge=1, le=50)
+
+
+class RNAFoldRequest(BaseModel):
+    guide_sequence: str = Field(..., min_length=15, max_length=32, description="CRISPR guide spacer DNA sequence", examples=["GAGTCCGAGCAGAAGAAGAA"])
+    nuclease_id: str = Field("sp_cas9", description="Endonuclease scaffold system ID")
+    suggest_rescues: bool = Field(True, description="Suggest 5'-distal mutations to break deleterious hairpins")
 
 
 class EpigeneticModulationRequest(BaseModel):
@@ -922,8 +943,10 @@ def list_excision_presets():
 
 @app.post("/api/v1/variants/audit", summary="Audit Patient Variants Against Target Guide for PAM/Seed Mutations")
 def audit_variants_endpoint(req: VariantAuditRequest):
+    nuc_dict = get_supported_nucleases()
+    nuc = nuc_dict.get(req.nuclease_id, nuc_dict["sp_cas9"])
     try:
-        clean_g = validate_and_clean_guide(req.guide_sequence, expected_length=20)
+        clean_g = validate_and_clean_guide(req.guide_sequence, expected_length=nuc.guide_length_nt)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -946,7 +969,8 @@ def audit_variants_endpoint(req: VariantAuditRequest):
         pam_motif=req.pam_motif,
         variants=domain_variants,
         patient_id=req.patient_id,
-        target_locus_start=req.target_locus_start
+        target_locus_start=req.target_locus_start,
+        nuclease_id=nuc.id,
     )
 
     return {
@@ -1007,9 +1031,41 @@ def allele_selectivity_endpoint(req: AlleleSelectivityRequest):
         wildtype_seq=req.wildtype_seq,
         mutant_seq=req.mutant_seq,
         snp_pos_in_window=req.snp_pos_in_window,
-        pam_motif=req.pam_motif
+        pam_motif=req.pam_motif,
+        nuclease_id=req.nuclease_id,
     )
     return res
+
+
+@app.get("/api/v1/variants/allele-windows", summary="List Curated Allele-Specific SNP Design Windows")
+def list_allele_windows_endpoint():
+    return get_allele_specific_snp_windows()
+
+
+@app.post("/api/v1/variants/design-allele-guides", summary="Design Mutant-Selective CRISPR Guides Spanning a Patient SNV")
+def design_allele_guides_endpoint(req: AlleleGuideDesignRequest):
+    try:
+        rep = design_allele_specific_guides_for_variant(
+            reference_dna_window=req.reference_dna_window,
+            snp_index=req.snp_index,
+            ref_base=req.ref_base,
+            alt_base=req.alt_base,
+            variant_label=req.variant_label,
+            nuclease_ids=req.nuclease_ids,
+            max_candidates=req.max_candidates,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "variant_label": rep.variant_label,
+        "ref_base": rep.ref_base,
+        "alt_base": rep.alt_base,
+        "snp_index_in_window": rep.snp_index_in_window,
+        "total_candidates_evaluated": rep.total_candidates_evaluated,
+        "summary": rep.summary,
+        "candidates": [c.__dict__ for c in rep.candidates],
+    }
 
 
 @app.get("/api/v1/variants/benchmarks", summary="Get Pre-loaded ClinVar / dbSNP Benchmark Variants")
@@ -1465,5 +1521,39 @@ def design_cloning_oligos_endpoint(req: CloningOligoRequest):
             "sgrna_mass_ug": rnp.sgrna_mass_ug,
             "assembly_protocol": rnp.assembly_protocol,
         },
+    }
+
+
+@app.post("/api/v1/rna-fold", summary="Predict sgRNA Secondary Structure, MFE & Scaffold Integrity")
+def rna_fold_endpoint(req: RNAFoldRequest):
+    try:
+        rep = predict_sgrna_folding(
+            guide_dna=req.guide_sequence,
+            nuclease_id=req.nuclease_id,
+            suggest_rescues=req.suggest_rescues,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "guide_dna": rep.guide_dna,
+        "guide_rna": rep.guide_rna,
+        "nuclease_id": rep.nuclease_id,
+        "nuclease_name": rep.nuclease_name,
+        "scaffold_name": rep.scaffold_name,
+        "dot_bracket_spacer": rep.dot_bracket_spacer,
+        "dot_bracket_full": rep.dot_bracket_full,
+        "spacer_self_delta_g": rep.spacer_self_delta_g,
+        "full_construct_delta_g": rep.full_construct_delta_g,
+        "spacer_paired_bases": rep.spacer_paired_bases,
+        "cross_scaffold_pairs": rep.cross_scaffold_pairs,
+        "max_stem_length": rep.max_stem_length,
+        "seed_accessibility_pct": rep.seed_accessibility_pct,
+        "scaffold_integrity_pct": rep.scaffold_integrity_pct,
+        "structural_integrity_score": rep.structural_integrity_score,
+        "folding_tier": rep.folding_tier,
+        "warnings": rep.warnings,
+        "summary": rep.summary,
+        "rescue_suggestions": [r.__dict__ for r in rep.rescue_suggestions],
     }
 

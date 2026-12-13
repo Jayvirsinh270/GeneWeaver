@@ -2,6 +2,7 @@
 Unit Tests for Textual TUI & Telemetry Widgets.
 """
 
+from pathlib import Path
 import pytest
 from geneweaver.tui.telemetry import HardwareMonitor, GpuDeviceStats
 from geneweaver.tui.app import AlignmentVisualizer, GeneWeaverApp
@@ -97,5 +98,37 @@ def test_tui_filter_and_fasta_scan(tmp_path):
     written = app.export_candidates_csv(str(out_csv))
     assert written == str(out_csv)
     assert out_csv.exists()
+
+    bed_path = app.export_candidates_bed(str(tmp_path / "tui_export.csv"))
+    assert bed_path.endswith(".bed")
+    assert Path(bed_path).exists()
+
+
+def test_tui_mounted_guide_telemetry_and_pause_resume(tmp_path):
+    import asyncio
+    from textual.widgets import Label
+
+    async def _run():
+        app = GeneWeaverApp(
+            target_guide="GAGTCCGAGCAGAAGAAGAA",
+            export_path=str(tmp_path / "mounted.csv"),
+        )
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            inspector = app.query_one(AlignmentVisualizer)
+            assert len(inspector.dot_bracket) == 20
+            bar_text = str(app.query_one("#guide_telemetry_bar", Label).render())
+            assert "RNA Fold" in bar_text
+
+            app.action_toggle_pause()
+            await pilot.pause()
+            assert "PAUSED" in str(app.query_one("#progress_label", Label).content)
+            app.action_toggle_pause()
+            await pilot.pause()
+            assert "Nuc:" in str(app.query_one("#progress_label", Label).content)
+
+            await pilot.press("q")
+
+    asyncio.run(_run())
 
 

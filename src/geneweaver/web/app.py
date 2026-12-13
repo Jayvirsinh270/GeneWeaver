@@ -1,7 +1,7 @@
 """
 GeneWeaver Dual-Mode Web GUI Dashboard.
 Clean modular orchestrator connecting the Sidebar, Executive Target HUD,
-Telemetry KPI Deck, Top-Level Workspace Switcher, and 7 Focused Workspaces.
+Telemetry KPI Deck, Top-Level Workspace Switcher, and 8 Focused Workspaces.
 """
 
 import os
@@ -256,38 +256,30 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### 🏥 Try a Real Disease Example" if is_simple else "### 1. Clinical Presets")
-    preset_cols = st.columns(2)
-    if preset_cols[0].button("🩸 Casgevy\n(Sickle Cell)", width="stretch"):
-        p = CLINICAL_PRESETS["sickle_cell_bcl11a"]
-        st.session_state.active_guide = p.guide_seq_20nt
-        st.session_state.active_pam = p.pam_motif
-        st.session_state.selected_disease_name = p.disease_name
-        st.session_state.trigger_scan = True
-        st.rerun()
-
-    if preset_cols[1].button("🫀 NTLA-2001\n(ATTR Disease)", width="stretch"):
-        p = CLINICAL_PRESETS["attr_amyloidosis_ttr"]
-        st.session_state.active_guide = p.guide_seq_20nt
-        st.session_state.active_pam = p.pam_motif
-        st.session_state.selected_disease_name = p.disease_name
-        st.session_state.trigger_scan = True
-        st.rerun()
-
-    preset_cols2 = st.columns(2)
-    if preset_cols2[0].button("🎗️ BRAF V600E\n(Oncology)", width="stretch"):
-        p = CLINICAL_PRESETS["oncogene_braf_v600e"]
-        st.session_state.active_guide = p.guide_seq_20nt
-        st.session_state.active_pam = p.pam_motif
-        st.session_state.selected_disease_name = p.disease_name
-        st.session_state.trigger_scan = True
-        st.rerun()
-
-    if preset_cols2[1].button("🎯 Benchmark\n(Default)", width="stretch"):
-        st.session_state.active_guide = "GAGTCCGAGCAGAAGAAGAA"
-        st.session_state.active_pam = "NGG"
-        st.session_state.selected_disease_name = "Synthetic Ground-Truth Benchmark"
-        st.session_state.trigger_scan = True
-        st.rerun()
+    _sidebar_presets = [
+        ("🩸 Casgevy\n(Sickle Cell)", "sickle_cell_bcl11a", "btn_preset_casgevy"),
+        ("🫀 NTLA-2001\n(ATTR Disease)", "attr_amyloidosis_ttr", "btn_preset_ntla"),
+        ("🎗️ BRAF V600E\n(Oncology)", "oncogene_braf_v600e", "btn_preset_braf"),
+        ("🎯 Benchmark\n(Default)", None, "btn_preset_bench"),
+    ]
+    p_rows = [st.columns(2), st.columns(2)]
+    for p_idx, (btn_lbl, p_key, w_key) in enumerate(_sidebar_presets):
+        target_col = p_rows[p_idx // 2][p_idx % 2]
+        if target_col.button(btn_lbl, width="stretch", key=w_key):
+            if p_key is None:
+                raw_g, raw_p, dis_name = "GAGTCCGAGCAGAAGAAGAA", "NGG", "Synthetic Ground-Truth Benchmark"
+            else:
+                p = CLINICAL_PRESETS[p_key]
+                raw_g, raw_p, dis_name = p.guide_seq_20nt, p.pam_motif, p.disease_name
+            st.session_state.active_guide = normalize_guide_for_nuclease(raw_g, st.session_state.active_nuclease)
+            st.session_state.active_pam = (
+                raw_p
+                if st.session_state.active_nuclease in ("sp_cas9", "sp_cas9_hf1", "hifi_cas9")
+                else nuc_dict[st.session_state.active_nuclease].canonical_pam
+            )
+            st.session_state.selected_disease_name = dis_name
+            st.session_state.trigger_scan = True
+            st.rerun()
 
     st.markdown("---")
     st.markdown("### 🎯 Target DNA Address" if is_simple else "### 2. Guide RNA & PAM")
@@ -330,16 +322,16 @@ with st.sidebar:
     if guide_len == req_len and on_target_preview.penalties:
         st.caption(f"⚠️ {on_target_preview.penalties[0]}")
 
-    if curr_nuc.id == "cas12a_cpf1":
-        pam_options = ["TTTV (Cas12a Canonical 5'-PAM)", "TTTA (Cas12a Subtype A)", "TTTC (Cas12a Subtype C)", "TTTG (Cas12a Alternate G)"]
-    elif curr_nuc.id == "sa_cas9":
-        pam_options = ["NNGRRT (SaCas9 Canonical 3'-PAM)", "NNGGAT (SaCas9 Variant)", "NNGGGT (SaCas9 Variant)", "NNGAAT (SaCas9 Alternate)"]
-    elif curr_nuc.id == "cas_mini":
-        pam_options = ["TTTR (CasMINI Canonical 5'-PAM)", "TTTA (CasMINI Subtype A)", "TTTG (CasMINI Subtype G)"]
-    elif curr_nuc.id == "spry_cas9":
-        pam_options = ["NRN (SpRY Optimal 3'-PAM)", "NYN (SpRY Secondary 3'-PAM)", "NGG (SpRY Canonical NGG)", "NNN (SpRY Unconstrained)"]
-    else:
-        pam_options = ["NGG (SpCas9 Canonical)", "NAG (SpCas9 Alternate)", "NGA (SpCas9 Variant)"]
+    _NUCLEASE_PAM_OPTIONS = {
+        "cas12a_cpf1": ["TTTV (Cas12a Canonical 5'-PAM)", "TTTA (Cas12a Subtype A)", "TTTC (Cas12a Subtype C)", "TTTG (Cas12a Alternate G)"],
+        "sa_cas9": ["NNGRRT (SaCas9 Canonical 3'-PAM)", "NNGGAT (SaCas9 Variant)", "NNGGGT (SaCas9 Variant)", "NNGAAT (SaCas9 Alternate)"],
+        "cas_mini": ["TTTR (CasMINI Canonical 5'-PAM)", "TTTA (CasMINI Subtype A)", "TTTG (CasMINI Subtype G)"],
+        "spry_cas9": ["NRN (SpRY Optimal 3'-PAM)", "NYN (SpRY Secondary 3'-PAM)", "NGG (SpRY Canonical NGG)", "NNN (SpRY Unconstrained)"],
+    }
+    pam_options = _NUCLEASE_PAM_OPTIONS.get(
+        curr_nuc.id,
+        ["NGG (SpCas9 Canonical)", "NAG (SpCas9 Alternate)", "NGA (SpCas9 Variant)"],
+    )
 
     pam_idx = next((idx_p for idx_p, opt in enumerate(pam_options) if opt.startswith(st.session_state.active_pam)), 0)
     pam_choice = st.selectbox(

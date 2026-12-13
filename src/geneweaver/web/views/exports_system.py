@@ -13,6 +13,7 @@ import streamlit as st
 from geneweaver import __version__
 from geneweaver.api.app import (
     AlignRequest,
+    AlleleGuideDesignRequest,
     BaseEditRecommendRequest,
     BaseEditRequest,
     BatchScreenRequest,
@@ -24,22 +25,27 @@ from geneweaver.api.app import (
     MultiplexAnalyzeRequest,
     OnTargetRequest,
     PrimeEditRequest,
+    RNAFoldRequest,
     align_target,
     analyze_multiplex_endpoint,
     batch_screen_endpoint,
+    design_allele_guides_endpoint,
     design_cloning_oligos_endpoint,
     design_hdr_endpoint,
     design_pegrna_endpoint,
     get_on_target_score,
     predict_repair_endpoint,
     recommend_base_editor_endpoint,
+    rna_fold_endpoint,
     simulate_base_edit_endpoint,
     simulate_delivery_endpoint,
     tile_guides_endpoint,
 )
 from geneweaver.biology.cloning_designer import design_cloning_oligos
 from geneweaver.biology.delivery_sim import CELL_TYPE_PROFILES, DELIVERY_MODALITIES
+from geneweaver.biology.nucleases import get_supported_nucleases, normalize_guide_for_nuclease
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
+from geneweaver.biology.rna_folding import predict_sgrna_folding
 from geneweaver.cuda.kernels import CUDA_AVAILABLE
 from geneweaver.cuda.router import run_engine_speedup_race
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
@@ -49,15 +55,17 @@ from geneweaver.web.styles import get_plotly_theme, render_simple_guide
 _API_DISPATCH = {
     "/api/v1/on-target": (OnTargetRequest, get_on_target_score),
     "/api/v1/align": (AlignRequest, align_target),
+    "/api/v1/batch-screen": (BatchScreenRequest, batch_screen_endpoint),
+    "/api/v1/rna-fold": (RNAFoldRequest, rna_fold_endpoint),
+    "/api/v1/repair/predict": (IndelPredictRequest, predict_repair_endpoint),
     "/api/v1/base-edit": (BaseEditRequest, simulate_base_edit_endpoint),
     "/api/v1/base-edit/recommend": (BaseEditRecommendRequest, recommend_base_editor_endpoint),
     "/api/v1/prime-edit": (PrimeEditRequest, design_pegrna_endpoint),
-    "/api/v1/batch-screen": (BatchScreenRequest, batch_screen_endpoint),
-    "/api/v1/repair/predict": (IndelPredictRequest, predict_repair_endpoint),
-    "/api/v1/multiplex/analyze": (MultiplexAnalyzeRequest, analyze_multiplex_endpoint),
+    "/api/v1/cloning/oligos": (CloningOligoRequest, design_cloning_oligos_endpoint),
     "/api/v1/guides/tile": (GuideTileRequest, tile_guides_endpoint),
     "/api/v1/hdr/design": (HDRDesignRequest, design_hdr_endpoint),
-    "/api/v1/cloning/oligos": (CloningOligoRequest, design_cloning_oligos_endpoint),
+    "/api/v1/multiplex/analyze": (MultiplexAnalyzeRequest, analyze_multiplex_endpoint),
+    "/api/v1/variants/design-allele-guides": (AlleleGuideDesignRequest, design_allele_guides_endpoint),
     "/api/v1/delivery-sim": (DeliverySimRequest, simulate_delivery_endpoint),
 }
 
@@ -217,6 +225,21 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                     f"High-Risk Off-Targets:   {m['high_risk_count']}\n"
                     f"Exonic Disruptions:      {m['exonic_hits_count']}\n"
                     f"Cancer Hallmark Hits:    {m['cancer_hallmark_hits_count']}\n"
+                )
+                try:
+                    _f_txt = predict_sgrna_folding(
+                        str(m["guide_used"]),
+                        nuclease_id=str(m.get("nuclease_id", "sp_cas9")),
+                        suggest_rescues=False,
+                    )
+                    report_text += (
+                        f"RNA Structural Score:    {_f_txt.structural_integrity_score}/100 ({_f_txt.folding_tier})\n"
+                        f"Spacer Self ΔG / Seed:   {_f_txt.spacer_self_delta_g:+.2f} kcal/mol | {_f_txt.seed_accessibility_pct}% open\n"
+                        f"Spacer Dot-Bracket:      {_f_txt.dot_bracket_spacer}\n"
+                    )
+                except ValueError:
+                    pass
+                report_text += (
                     "VRAM Memory Safety:      75% Ceiling Guaranteed\n\n"
                     "TOP REPORTED SITES & GENOMIC LOCI:\n"
                     "--------------------------------------------------------------------------------\n"
@@ -300,32 +323,47 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
             "Test FastAPI endpoints directly from the UI and copy ready-to-run client snippets for Nextflow, Snakemake, or microservices."
         )
 
+        active_nuc_id = st.session_state.get("active_nuclease", "sp_cas9")
+        nucs_map = get_supported_nucleases()
+        active_nuc = nucs_map.get(active_nuc_id, nucs_map["sp_cas9"])
+        active_pam = st.session_state.get("active_pam", active_nuc.canonical_pam)
+        active_g_norm = normalize_guide_for_nuclease(raw_guide, active_nuc.id)
         guide_20 = (raw_guide[:20] if len(raw_guide) >= 20 else raw_guide.ljust(20, "A")).upper()
 
         endpoint_configs = {
             "/api/v1/on-target": {
-                "guide_sequence": guide_20,
-                "pam_motif": "NGG",
+                "guide_sequence": active_g_norm,
+                "pam_motif": active_pam,
+                "nuclease_id": active_nuc.id,
             },
             "/api/v1/align": {
-                "guide_sequence": guide_20,
-                "pam_motif": "NGG",
-                "target_dna_sequence": f"ACGT{guide_20}AGGTTACG",
+                "guide_sequence": active_g_norm,
+                "pam_motif": active_pam,
+                "target_dna_sequence": (
+                    f"ACGT{active_pam}{active_g_norm}TTACG"
+                    if active_nuc.pam_orientation == "5_PRIME"
+                    else f"ACGT{active_g_norm}{active_pam}TTACG"
+                ),
                 "chromosome_name": "chr1",
                 "max_mismatches": 3,
-                "nuclease_id": "sp_cas9",
+                "nuclease_id": active_nuc.id,
             },
             "/api/v1/batch-screen": {
-                "guides": [guide_20, "CTAACAGTTGCTTTTATCAC"],
-                "target_dna_sequence": f"ACGT{guide_20}AGGTTACGCTAACAGTTGCTTTTATCACAGG",
+                "guides": [active_g_norm, normalize_guide_for_nuclease("CTAACAGTTGCTTTTATCAC", active_nuc.id)],
+                "target_dna_sequence": f"ACGT{active_g_norm}{active_pam}TTACGCTAACAGTTGCTTTTATCAC{active_pam}",
                 "chromosome_name": "chr1",
                 "max_mismatches": 3,
-                "nuclease_id": "sp_cas9",
+                "nuclease_id": active_nuc.id,
+            },
+            "/api/v1/rna-fold": {
+                "guide_sequence": active_g_norm,
+                "nuclease_id": active_nuc.id,
+                "suggest_rescues": True,
             },
             "/api/v1/repair/predict": {
                 "guide_sequence": guide_20,
                 "pam_motif": "NGG",
-                "cut_geometry": "BLUNT",
+                "cut_geometry": active_nuc.cut_geometry,
                 "top_k": 10,
             },
             "/api/v1/base-edit": {
@@ -348,16 +386,16 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 "epeg_motif": "EVOPREQ1",
             },
             "/api/v1/cloning/oligos": {
-                "guide_sequence": raw_guide,
-                "vector_id": "lenticrisprv2_bsmbi",
-                "nuclease_id": "sp_cas9",
+                "guide_sequence": active_g_norm,
+                "vector_id": "cas12a_py010_bsmbi" if active_nuc.id in ("cas12a_cpf1", "cas_mini") else "lenticrisprv2_bsmbi",
+                "nuclease_id": active_nuc.id,
                 "enforce_u6_g": True,
                 "rnp_reactions": 4,
             },
             "/api/v1/guides/tile": {
                 "target_dna_sequence": f"ACGTACGT{guide_20}AGGTTACGCTAACAGTTGCTTTTATCACAGGACGT",
                 "target_name": "Exon Demo",
-                "nuclease_id": "sp_cas9",
+                "nuclease_id": active_nuc.id,
                 "max_candidates": 10,
             },
             "/api/v1/hdr/design": {
@@ -376,6 +414,15 @@ def render_exports_system_workspace(is_simple: bool, is_light: bool, raw_guide: 
                 ],
                 "nuclease_id": "hifi_cas9",
                 "is_dsb_nuclease": True,
+            },
+            "/api/v1/variants/design-allele-guides": {
+                "reference_dna_window": "ATGAAGACCTCACAGTAAAAATAGGTGATTTTGGTCTAGCTACAGTGAAATCTCGATGGAGTGGGTCCCATCAGTTTGAAC",
+                "snp_index": 44,
+                "ref_base": "T",
+                "alt_base": "A",
+                "variant_label": "BRAF V600E",
+                "nuclease_ids": ["sp_cas9", "hifi_cas9", "spry_cas9"],
+                "max_candidates": 8,
             },
             "/api/v1/delivery-sim": {
                 "cell_type": st.session_state.get("active_cell_type", list(CELL_TYPE_PROFILES.keys())[0]),

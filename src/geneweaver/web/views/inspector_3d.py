@@ -3,7 +3,9 @@ Workspace 2: DNA Mismatch Spell-Checker, PCR Primers & 3D Macromolecular Cas9 Vi
 """
 
 import html
+import math
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -13,8 +15,86 @@ from geneweaver.biology.cloning_designer import (
     get_supported_cloning_vectors,
 )
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
+from geneweaver.biology.rna_folding import predict_sgrna_folding
 from geneweaver.web.structure_viewer import generate_3dmol_html
-from geneweaver.web.styles import render_simple_guide
+from geneweaver.web.styles import get_plotly_theme, render_simple_guide
+
+
+def _build_rna_arc_figure(fold_rep, is_light: bool) -> go.Figure:
+    """Builds a Plotly RNA secondary-structure base-pair arc diagram for spacer + scaffold."""
+    pt = get_plotly_theme(is_light)
+    seq = fold_rep.full_construct_rna
+    n = len(seq)
+    sp_start, sp_end = fold_rep.spacer_range
+
+    fig = go.Figure()
+    color_map = {
+        "SPACER_SELF": "#D97706",
+        "CROSS_SCAFFOLD": "#E11D48",
+        "SCAFFOLD_NATIVE": "#4F46E5",
+    }
+    name_map = {
+        "SPACER_SELF": "Spacer Self-Hairpin",
+        "CROSS_SCAFFOLD": "Spacer-Scaffold Interference",
+        "SCAFFOLD_NATIVE": "Native Scaffold Fold",
+    }
+    seen_legend = set()
+
+    for arc in fold_rep.arcs:
+        mid = (arc.i + arc.j) / 2.0
+        rad = (arc.j - arc.i) / 2.0
+        xs = [mid - rad * math.cos(math.pi * t / 24.0) for t in range(25)]
+        ys = [rad * math.sin(math.pi * t / 24.0) for t in range(25)]
+        show_leg = arc.region not in seen_legend
+        seen_legend.add(arc.region)
+        fig.add_trace(
+            go.Scatter(
+                x=xs,
+                y=ys,
+                mode="lines",
+                name=name_map.get(arc.region, arc.region),
+                showlegend=show_leg,
+                line=dict(color=color_map.get(arc.region, "#64748B"), width=2.2 if arc.region != "SCAFFOLD_NATIVE" else 1.5),
+                hoverinfo="text",
+                text=f"{arc.base_i}{arc.i + 1} — {arc.base_j}{arc.j + 1} ({arc.region})",
+            )
+        )
+
+    # Highlight spacer span along baseline
+    fig.add_vrect(
+        x0=sp_start - 0.5,
+        x1=sp_end - 0.5,
+        fillcolor="rgba(13, 148, 136, 0.08)",
+        line_width=1,
+        line_dash="dot",
+        line_color="#0D9488",
+        annotation_text="Target Spacer",
+        annotation_position="top left",
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=list(range(n)),
+            y=[0.0] * n,
+            mode="text",
+            text=list(seq),
+            textfont=dict(size=9, color=pt["font_color"]),
+            showlegend=False,
+            hoverinfo="skip",
+        )
+    )
+    fig.update_layout(
+        title=f"sgRNA Thermodynamic Arc Diagram ({fold_rep.scaffold_name})",
+        xaxis=dict(title="5' → 3' Construct Nucleotide Index", showgrid=False, zeroline=False),
+        yaxis=dict(visible=False, range=[-2.5, max(8.0, n * 0.36)]),
+        template=pt["template"],
+        paper_bgcolor=pt["paper_bgcolor"],
+        plot_bgcolor=pt["plot_bgcolor"],
+        font=dict(color=pt["font_color"]),
+        height=270,
+        margin=dict(l=20, r=20, t=45, b=35),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+    )
+    return fig
 
 
 def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
@@ -368,6 +448,87 @@ def render_inspector_3d_workspace(is_simple: bool, is_light: bool) -> None:
                 )
             except ValueError as exc:
                 st.info(f"Cloning oligo preview unavailable for current spacer: {exc}")
+
+        with st.expander(
+            "🧶 **Will the Guide RNA Fold Into a Knot? (RNA Shape Check)**"
+            if is_simple
+            else "🧶 **sgRNA Secondary Structure, MFE Folding & Scaffold Integrity**",
+            expanded=False,
+        ):
+            st.caption(
+                "Checks whether your guide RNA folds onto itself or tangles with the CRISPR protein handle, which can block DNA cutting:"
+                if is_simple
+                else "Thermodynamic Nussinov-Turner MFE folding across the spacer + nuclease tracrRNA/direct-repeat scaffold, seed solvent accessibility, and 5'-distal hairpin rescue."
+            )
+            active_nuc_id = st.session_state.metrics.get("nuclease_id", "sp_cas9")
+            try:
+                fold_rep = predict_sgrna_folding(target_g, nuclease_id=active_nuc_id, suggest_rescues=True)
+                fm1, fm2, fm3, fm4 = st.columns(4)
+                with fm1:
+                    st.metric(
+                        "RNA Shape Score" if is_simple else "Structural Integrity",
+                        f"{fold_rep.structural_integrity_score}/100",
+                        delta=fold_rep.folding_tier,
+                    )
+                with fm2:
+                    st.metric(
+                        "Self-Tangle Energy (ΔG)" if is_simple else "Spacer Self ΔG",
+                        f"{fold_rep.spacer_self_delta_g:+.2f} kcal/mol",
+                        delta=f"Max Stem {fold_rep.max_stem_length} bp",
+                    )
+                with fm3:
+                    st.metric(
+                        "Seed Openness" if is_simple else "Seed Accessibility",
+                        f"{fold_rep.seed_accessibility_pct}%",
+                        delta="Unpaired Seed Bases",
+                    )
+                with fm4:
+                    st.metric(
+                        "Handle Integrity" if is_simple else "Scaffold Integrity",
+                        f"{fold_rep.scaffold_integrity_pct}%",
+                        delta=f"{fold_rep.cross_scaffold_pairs} Cross-Pairs",
+                        delta_color="inverse" if fold_rep.cross_scaffold_pairs >= 4 else "normal",
+                    )
+
+                cross_idx_set = set()
+                sp_s, sp_e = fold_rep.spacer_range
+                for arc in fold_rep.arcs:
+                    if arc.region == "CROSS_SCAFFOLD":
+                        if sp_s <= arc.i < sp_e:
+                            cross_idx_set.add(arc.i - sp_s)
+                        if sp_s <= arc.j < sp_e:
+                            cross_idx_set.add(arc.j - sp_s)
+
+                cells_html = ""
+                for idx_b, (rna_b, db_ch) in enumerate(zip(fold_rep.guide_rna, fold_rep.dot_bracket_spacer)):
+                    if idx_b in cross_idx_set:
+                        cls = "rna-cross"
+                    elif db_ch in "()":
+                        cls = "rna-paired"
+                    else:
+                        cls = "rna-unpaired"
+                    cells_html += f"<span class='rna-base-cell {cls}'><span>{rna_b}</span><span style='font-size:0.72rem'>{db_ch}</span></span>"
+                st.markdown(f"<div class='rna-fold-strip'>{cells_html}</div>", unsafe_allow_html=True)
+                st.caption("Green (`.`): Unpaired & accessible · Amber (`()`): Internal spacer stem · Rose (`()`): Cross-pairs with Cas scaffold")
+
+                st.plotly_chart(_build_rna_arc_figure(fold_rep, is_light=is_light), width="stretch")
+
+                for w_f in fold_rep.warnings:
+                    st.warning(f"⚠️ {w_f}")
+
+                if fold_rep.rescue_suggestions:
+                    st.markdown("##### 🔧 5'-Distal Folding-Rescue Suggestions (Preserves Seed Core)")
+                    res_cols = st.columns(len(fold_rep.rescue_suggestions))
+                    for r_i, r_sug in enumerate(fold_rep.rescue_suggestions):
+                        with res_cols[r_i]:
+                            st.info(f"**{r_sug.mutation_label}**: `{r_sug.mutated_guide_dna}`\n\nScore: **{r_sug.new_structural_score}/100** (+{r_sug.score_gain}) · ΔG: `{r_sug.new_delta_g_kcal:+.2f}`")
+                            if st.button(f"Adopt {r_sug.mutation_label}", key=f"adopt_fold_rescue_{r_i}", width="stretch"):
+                                st.session_state.active_guide = r_sug.mutated_guide_dna
+                                st.session_state.trigger_scan = True
+                                st.toast(f"Adopted folding-rescued guide {r_sug.mutation_label}!", icon="🧶")
+                                st.rerun()
+            except ValueError as exc:
+                st.info(f"RNA folding preview unavailable: {exc}")
 
         with st.expander(
             "🧬 **Interactive 3D Picture of the CRISPR Scissors Cutting DNA**"

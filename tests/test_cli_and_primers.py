@@ -10,7 +10,18 @@ import pandas as pd
 
 from geneweaver.biology.gene_search import GENE_DATABASE, extract_and_design_sgrnas_for_gene
 from geneweaver.biology.primer import design_validation_primers, extract_flanking_from_fasta
-from geneweaver.cli import cmd_design_hdr, cmd_design_oligos, cmd_doctor, cmd_multiplex, cmd_scan, cmd_screen_batch, cmd_search_gene, cmd_tile_gene
+from geneweaver.cli import (
+    cmd_design_allele_guides,
+    cmd_design_hdr,
+    cmd_design_oligos,
+    cmd_doctor,
+    cmd_fold_sgrna,
+    cmd_multiplex,
+    cmd_scan,
+    cmd_screen_batch,
+    cmd_search_gene,
+    cmd_tile_gene,
+)
 from geneweaver.tui.app import GeneWeaverApp
 from geneweaver.web.pdf_report import generate_clinical_pdf_dossier
 
@@ -267,5 +278,70 @@ def test_expanded_clinical_gene_database_and_new_cli_commands(tmp_path: Path, ca
     oligo_data = json.loads(oligo_json.read_text(encoding="utf-8"))
     assert oligo_data["oligo"]["u6_5prime_g_prepended"] is True
     assert oligo_data["rnp_formulation"]["reaction_count"] == 4
+
+    # Test CLI fold-sgrna with JSON export
+    fold_json = tmp_path / "fold.json"
+    cmd_fold_sgrna(argparse.Namespace(
+        guide="GCGCGCGCAAAAGCGCGCGC",
+        nuclease="sp_cas9",
+        no_rescues=False,
+        output=str(fold_json),
+    ))
+    fold_out = capsys.readouterr().out
+    assert "Secondary Structure" in fold_out
+    assert fold_json.exists()
+    fold_data = json.loads(fold_json.read_text(encoding="utf-8"))
+    assert fold_data["spacer_self_delta_g"] <= -8.0
+
+    # Test CLI design-allele-guides with JSON export
+    allele_json = tmp_path / "allele_guides.json"
+    cmd_design_allele_guides(argparse.Namespace(
+        preset="BRAF_rs113488022_V600E",
+        dna="",
+        snp_index=0,
+        ref="A",
+        alt="T",
+        label="Custom",
+        nucleases="sp_cas9,hifi_cas9",
+        top=5,
+        output=str(allele_json),
+    ))
+    allele_out = capsys.readouterr().out
+    assert "Allele-Specific SNP Guide Designer" in allele_out
+    assert allele_json.exists()
+    allele_data = json.loads(allele_json.read_text(encoding="utf-8"))
+    assert len(allele_data) >= 1
+
+    # Verify cmd_scan --tui forwards nuclease, canonical PAM, fasta, and bulge flag
+    captured_tui = {}
+
+    class _FakeApp:
+        def __init__(self, **kwargs):
+            captured_tui.update(kwargs)
+
+        def run(self):
+            captured_tui["ran"] = True
+
+    import geneweaver.tui.app as tui_mod
+    orig_app = tui_mod.GeneWeaverApp
+    tui_mod.GeneWeaverApp = _FakeApp
+    try:
+        cmd_scan(argparse.Namespace(
+            web=False,
+            tui=True,
+            guide="GAGTCCGAGCAGAAGAAGAA",
+            pam="",
+            nuclease="cas12a_cpf1",
+            fasta=str(fasta),
+            include_bulges=True,
+        ))
+    finally:
+        tui_mod.GeneWeaverApp = orig_app
+
+    assert captured_tui["ran"] is True
+    assert captured_tui["nuclease_id"] == "cas12a_cpf1"
+    assert captured_tui["pam_motif"] == "TTTV"
+    assert len(captured_tui["target_guide"]) == 23
+    assert captured_tui["include_bulges"] is True
 
 

@@ -988,6 +988,43 @@ def inject_theme_css(is_light: bool) -> None:
             font-size: 0.82rem;
             color: var(--text-secondary);
         }}
+        .rna-fold-strip {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            padding: 12px 14px;
+            background: var(--surface-card);
+            border: 1px solid var(--surface-border);
+            border-radius: 12px;
+            font-family: var(--font-mono);
+            margin-bottom: 10px;
+        }}
+        .rna-base-cell {{
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            min-width: 24px;
+            padding: 4px 3px;
+            border-radius: 7px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            border: 1px solid var(--surface-border);
+        }}
+        .rna-unpaired {{
+            background: var(--tile-match-bg);
+            color: var(--tile-match-fg);
+            border-color: var(--tile-match-border);
+        }}
+        .rna-paired {{
+            background: var(--alert-warn-bg);
+            color: var(--alert-warn-title);
+            border-color: var(--alert-warn-border);
+        }}
+        .rna-cross {{
+            background: var(--tile-mismatch-bg);
+            color: var(--tile-mismatch-fg);
+            border-color: var(--tile-mismatch-border);
+        }}
 
         /* Respect Reduced Motion */
         @media (prefers-reduced-motion: reduce) {{

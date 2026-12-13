@@ -12,6 +12,8 @@ from geneweaver.biology.variant_analyzer import (
     analyze_variant_crispr_impact,
     compute_allele_specific_window,
     audit_patient_variants,
+    design_allele_specific_guides_for_variant,
+    get_allele_specific_snp_windows,
     get_clinvar_benchmark_variants,
 )
 
@@ -181,3 +183,56 @@ def test_pam_destruction_with_iupac_ngg_motif():
     )
     assert report.consequence == VariantConsequence.PAM_DESTROYED
     assert report.is_pam_impacted is True
+
+
+def test_cas12a_5prime_pam_and_identical_allele_selectivity():
+    # Cas12a 5'-PAM (positions 1000..1003 = TTTV), protospacer (1004..1026 = 23 nt), seed nt 1..6 (1004..1009)
+    guide_23 = "GAGTCCGAGCAGAAGAAGAATTT"
+    var_pam = GenomicVariant(chrom="chr2", pos=1001, ref="T", alt="G", variant_id="rs_c12_pam")
+    pam_rep = analyze_variant_crispr_impact(
+        guide_seq=guide_23,
+        pam_motif="TTTV",
+        variant=var_pam,
+        target_locus_start=1000,
+        nuclease_id="cas12a_cpf1",
+    )
+    assert pam_rep.consequence == VariantConsequence.PAM_DESTROYED
+
+    var_seed = GenomicVariant(chrom="chr2", pos=1006, ref="G", alt="C", variant_id="rs_c12_seed")
+    seed_rep = analyze_variant_crispr_impact(
+        guide_seq=guide_23,
+        pam_motif="TTTV",
+        variant=var_seed,
+        target_locus_start=1000,
+        nuclease_id="cas12a_cpf1",
+    )
+    assert seed_rep.consequence == VariantConsequence.SEED_DISRUPTED
+    assert seed_rep.position_in_guide == 3
+    assert seed_rep.is_seed_impacted is True
+
+    # Identical sequences must yield 1.0x (not selective)
+    same = compute_allele_specific_window(
+        wildtype_seq="GTCCTGCAGGTTCCACGGGT",
+        mutant_seq="GTCCTGCAGGTTCCACGGGT",
+        snp_pos_in_window=15,
+    )
+    assert same["allele_selectivity_ratio"] == 1.0
+    assert same["is_clinically_selective"] is False
+
+
+def test_design_allele_specific_guides_for_braf_v600e():
+    windows = get_allele_specific_snp_windows()
+    braf = windows["BRAF_rs113488022_V600E"]
+    rep = design_allele_specific_guides_for_variant(
+        reference_dna_window=braf["ref_dna"],
+        snp_index=braf["snp_index"],
+        ref_base=braf["ref_base"],
+        alt_base=braf["alt_base"],
+        variant_label=braf["label"],
+        nuclease_ids=["sp_cas9", "hifi_cas9", "spry_cas9"],
+        max_candidates=10,
+    )
+    assert rep.total_candidates_evaluated >= 3
+    assert rep.top_candidate is not None
+    assert rep.top_candidate.allele_selectivity_ratio > 2.0
+    assert rep.top_candidate.mutant_cut_pct > rep.top_candidate.wildtype_cut_pct
